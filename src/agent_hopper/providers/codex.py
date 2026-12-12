@@ -95,6 +95,10 @@ def _recommend(models: list[ModelInfo], tier: str) -> Recommendation | None:
 _SANDBOX = {"read-only": "read-only", "workspace-write": "workspace-write", "full": "danger-full-access"}
 
 
+def _toml_str(text: str) -> str:
+    return json.dumps(text)  # a JSON string is a valid TOML basic string
+
+
 def build_run_command(req: RunRequest) -> list[str]:
     args = ["codex", "exec", "--json", "--skip-git-repo-check", "--cd", str(req.workdir),
             "--sandbox", _SANDBOX[req.access]]
@@ -102,6 +106,15 @@ def build_run_command(req: RunRequest) -> list[str]:
         args += ["--model", req.model]
     if req.effort:
         args += ["-c", f'model_reasoning_effort="{req.effort}"']
+    for server in req.mcp_servers:
+        key = f"mcp_servers.{server.name}"
+        args += ["-c", f"{key}.command={_toml_str(server.command)}",
+                 "-c", f"{key}.args=[{', '.join(_toml_str(a) for a in server.args)}]",
+                 "-c", f"{key}.tool_timeout_sec={server.tool_timeout_s}",
+                 "-c", f"{key}.startup_timeout_sec=30"]
+        if server.env:
+            pairs = ", ".join(f"{k} = {_toml_str(v)}" for k, v in server.env)
+            args += ["-c", f"{key}.env={{ {pairs} }}"]
     prompt = req.prompt
     if req.system_prompt:  # codex exec has no system-prompt flag
         prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"

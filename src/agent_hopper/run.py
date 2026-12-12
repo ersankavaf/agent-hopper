@@ -14,6 +14,7 @@ writes `build_command` and a line parser.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -30,6 +31,19 @@ from .quota import QuotaReport
 ACCESS_LEVELS = ("read-only", "workspace-write", "full")
 
 
+@dataclass(frozen=True)
+class McpServer:
+    """A stdio MCP server the agent may use during the run (e.g. agent-hopper's
+    own `delegate` tool). Each provider maps this onto its CLI's MCP flags."""
+
+    name: str
+    command: str
+    args: tuple[str, ...] = ()
+    env: tuple[tuple[str, str], ...] = ()
+    tools: tuple[str, ...] = ()  # tool names, so permission allowlists can include them
+    tool_timeout_s: int = 3600  # a delegated subtask can take a long time
+
+
 @dataclass
 class RunRequest:
     prompt: str
@@ -40,6 +54,7 @@ class RunRequest:
     resume: str | None = None  # provider session id to continue
     system_prompt: str | None = None  # appended to the provider's own system prompt
     timeout: float | None = None  # seconds for the whole run
+    mcp_servers: list[McpServer] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.access not in ACCESS_LEVELS:
@@ -113,8 +128,10 @@ class JsonlAgentRun:
     """Runs a CLI that prints one JSON event per line and parses it as it streams."""
 
     def __init__(self, provider: str, args: list[str], parser: LineParser, *, cwd: Path,
-                 timeout: float | None = None, popen: Callable[..., Any] = subprocess.Popen) -> None:
+                 timeout: float | None = None, env: dict[str, str] | None = None,
+                 popen: Callable[..., Any] = subprocess.Popen) -> None:
         self.args, self.cwd, self.timeout = args, cwd, timeout
+        self.env = {**os.environ, **env} if env else None
         self._parser, self._popen = parser, popen
         self._state = RunState(provider)
         self._proc: Any = None
@@ -138,7 +155,7 @@ class JsonlAgentRun:
         self._started = True
         res, start = self.result, time.monotonic()
         try:
-            self._proc = self._popen(self.args, cwd=str(self.cwd), stdin=subprocess.DEVNULL,
+            self._proc = self._popen(self.args, cwd=str(self.cwd), env=self.env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
         except FileNotFoundError:
             res.error = f"{self.args[0]}: command not found"

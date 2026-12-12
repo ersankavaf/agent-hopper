@@ -7,6 +7,7 @@ import io
 import json
 import sys
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -15,8 +16,8 @@ from agent_hopper import cli, registry
 from agent_hopper.providers import claude, codex
 from agent_hopper.providers.base import Provider
 from agent_hopper.quota import QuotaReport
-from agent_hopper.run import (ERROR, MESSAGE, QUOTA, SESSION, TOOL_CALL, TOOL_RESULT, JsonlAgentRun, RunRequest,
-                              RunState)
+from agent_hopper.run import (ERROR, MESSAGE, QUOTA, SESSION, TOOL_CALL, TOOL_RESULT, JsonlAgentRun, McpServer,
+                              RunRequest, RunState)
 
 CLAUDE_STREAM = [
     {"type": "system", "subtype": "init", "session_id": "f4bc10bd", "model": "claude-haiku-5-5"},
@@ -220,6 +221,31 @@ class CliRunTests(unittest.TestCase):
             self.assertEqual(self.run_cli("run", "--provider", "norun", "x")[0], 2)
         finally:
             registry.unregister("norun")
+
+
+class ProviderFlagTests(unittest.TestCase):
+    SERVER = McpServer("agent_hopper", "/usr/bin/python3", ("-m", "agent_hopper", "mcp-delegate"),
+                       (("PYTHONPATH", "/src"),), ("delegate",), 1800)
+
+    def test_claude(self):
+        req = RunRequest("x", mcp_servers=[self.SERVER])
+        cmd = claude.build_run_command(req)
+        conf = json.loads(cmd[cmd.index("--mcp-config") + 1])
+        self.assertEqual(conf["mcpServers"]["agent_hopper"]["env"], {"PYTHONPATH": "/src"})
+        self.assertIn("mcp__agent_hopper__delegate", cmd[cmd.index("--allowedTools") + 1])
+        self.assertEqual(claude.run_env(req), {"MCP_TOOL_TIMEOUT": "1800000"})
+        self.assertIsNone(claude.run_env(RunRequest("x")))
+
+    def test_codex(self):
+        cmd = codex.build_run_command(RunRequest("x", mcp_servers=[self.SERVER]))
+        flags = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-c"]
+        self.assertIn('mcp_servers.agent_hopper.command="/usr/bin/python3"', flags)
+        self.assertIn('mcp_servers.agent_hopper.args=["-m", "agent_hopper", "mcp-delegate"]', flags)
+        self.assertIn("mcp_servers.agent_hopper.tool_timeout_sec=1800", flags)
+        self.assertIn('mcp_servers.agent_hopper.env={ PYTHONPATH = "/src" }', flags)
+        for flag in flags:  # every value must be valid TOML
+            key, _, value = flag.partition("=")
+            tomllib.loads(f"v = {value}")
 
 
 if __name__ == "__main__":

@@ -263,9 +263,10 @@ class HandoverRunner:
     def __init__(self, role: RoleConfig, rules: HandoverRules, providers: dict[str, Provider], *,
                  workdir: Path, access: str = "workspace-write", timeout: float | None = None,
                  poll_interval: float = 60.0, wrap_up_timeout: float = 300.0, system_prompt: str | None = None,
+                 mcp_servers: list | None = None,
                  on_event: EventHook | None = None, on_notice: NoticeHook | None = None) -> None:
         self.role, self.rules, self.providers = role, rules, providers
-        self.system_prompt = system_prompt
+        self.system_prompt, self.mcp_servers = system_prompt, list(mcp_servers or [])
         self.workdir, self.access, self.timeout = Path(workdir), access, timeout
         self.poll_interval, self.wrap_up_timeout = poll_interval, wrap_up_timeout
         self.on_event = on_event or (lambda spec, event: None)
@@ -340,10 +341,10 @@ class HandoverRunner:
             return None
 
     def _request(self, spec: AgentSpec, prompt: str, *, resume: str | None = None, access: str | None = None,
-                 timeout: float | None = None) -> RunRequest:
+                 timeout: float | None = None, tools: bool = True) -> RunRequest:
         return RunRequest(prompt=prompt, workdir=self.workdir, model=spec.model, effort=spec.effort,
                           access=access or self.access, resume=resume, timeout=timeout or self.timeout,
-                          system_prompt=self.system_prompt)
+                          system_prompt=self.system_prompt, mcp_servers=self.mcp_servers if tools else [])
 
     def _run_one(self, provider: Provider, spec: AgentSpec, prompt: str,
                  resume: str | None) -> tuple[RunResult, Activity, Decision | None]:
@@ -393,7 +394,7 @@ class HandoverRunner:
 
     def _ask_for_note(self, provider: Provider, spec: AgentSpec, session_id: str) -> str | None:
         run = provider.run(self._request(spec, WRAP_UP_PROMPT, resume=session_id, access="read-only",
-                                         timeout=self.wrap_up_timeout))
+                                         timeout=self.wrap_up_timeout, tools=False))
         for event in run:
             self.on_event(spec, event)
         if run.result.ok and run.result.final_text.strip():

@@ -141,7 +141,7 @@ class ClaudeProvider(Provider):
 
     def run(self, request: RunRequest) -> JsonlAgentRun:
         return JsonlAgentRun(self.name, build_run_command(request), parse_stream_line,
-                             cwd=request.workdir, timeout=request.timeout)
+                             cwd=request.workdir, timeout=request.timeout, env=run_env(request))
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():
@@ -215,7 +215,22 @@ def build_run_command(req: RunRequest) -> list[str]:
         args += ["--resume", req.resume]
     if req.system_prompt:
         args += ["--append-system-prompt", req.system_prompt]
-    return args + _ACCESS_FLAGS[req.access]
+    access = list(_ACCESS_FLAGS[req.access])
+    if req.mcp_servers:
+        servers = {s.name: {"command": s.command, "args": list(s.args), "env": dict(s.env)}
+                   for s in req.mcp_servers}
+        args += ["--mcp-config", json.dumps({"mcpServers": servers})]
+        if "--allowedTools" in access:  # dontAsk would deny the MCP tools otherwise
+            i = access.index("--allowedTools") + 1
+            access[i] += "".join(f" mcp__{s.name}__{t}" for s in req.mcp_servers for t in s.tools)
+    return args + access
+
+
+def run_env(req: RunRequest) -> dict[str, str] | None:
+    """Claude Code reads the MCP tool timeout (milliseconds) from the environment."""
+    if not req.mcp_servers:
+        return None
+    return {"MCP_TOOL_TIMEOUT": str(max(s.tool_timeout_s for s in req.mcp_servers) * 1000)}
 
 
 def _describe_tool(name: str, tool_input: dict[str, Any]) -> str:
