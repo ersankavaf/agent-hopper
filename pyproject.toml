@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-hopper"
+version = "0.1.0"
+description = "Run your existing AI subscriptions (Claude, Codex, ...) as one multi-agent team."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+agent-hopper = "agent_hopper.cli:main"
+
+# Built-in providers register themselves exactly the way third-party plugins do.
+# A plugin package adds its own entry under this group; nothing here needs to change.
+[project.entry-points."agent_hopper.providers"]
+claude = "agent_hopper.providers.claude:ClaudeProvider"
+codex = "agent_hopper.providers.codex:CodexProvider"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_hopper"]

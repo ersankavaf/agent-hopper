@@ -1,0 +1,136 @@
+"""OpenAI Codex CLI provider.
+
+Quota sources, in order (both free, neither calls a model):
+1. `codex app-server` JSON-RPC: `account/rateLimits/read` returns live values.
+2. The newest non-null `rate_limits` snapshot in Codex's own session logs
+   (~/.codex/sessions/**/rollout-*.jsonl). May be stale; used only as fallback.
+
+Note: `codex exec --json` does not print quota on stdout; when the limit is hit
+it prints an error event instead (see `is_usage_limit_error`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from .. import __version__
+from ..proc import JsonRpcError, JsonRpcStdioClient
+from ..quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow, clamp_fraction, from_epoch
+from .base import Provider
+
+_KNOWN_WINDOWS = {300: (FIVE_HOUR, "5h"), 10080: (WEEKLY, "weekly")}
+
+
+def _window(raw: dict[str, Any] | None, *, minutes_key: str, used_key: str, reset_key: str) -> QuotaWindow | None:
+    if not raw or raw.get(used_key) is None:
+        return None
+    minutes = raw.get(minutes_key)
+    wid, label = _KNOWN_WINDOWS.get(minutes, (f"window_{minutes}m", f"{minutes}m"))
+    return QuotaWindow(id=wid, label=label, used=clamp_fraction(float(raw[used_key]) / 100.0),
+                       window_minutes=minutes, resets_at=from_epoch(raw.get(reset_key)))
+
+
+def parse_app_server_limits(result: dict[str, Any]) -> tuple[list[QuotaWindow], bool]:
+    """Parse the result of `account/rateLimits/read` (camelCase fields)."""
+    limits = result.get("rateLimits") or {}
+    windows = [w for w in (
+        _window(limits.get(k), minutes_key="windowDurationMins", used_key="usedPercent", reset_key="resetsAt")
+        for k in ("primary", "secondary")) if w]
+    blocked = (result.get("ordinaryUsageAllowed") is False
+               or limits.get("rateLimitReachedType") is not None
+               or any(w.used >= 1.0 for w in windows))
+    return windows, blocked
+
+
+def parse_rollout_limits(rate_limits: dict[str, Any]) -> tuple[list[QuotaWindow], bool]:
+    """Parse a `payload.rate_limits` snapshot from a session log (snake_case fields)."""
+    windows = [w for w in (
+        _window(rate_limits.get(k), minutes_key="window_minutes", used_key="used_percent", reset_key="resets_at")
+        for k in ("primary", "secondary")) if w]
+    blocked = rate_limits.get("rate_limit_reached_type") is not None or any(w.used >= 1.0 for w in windows)
+    return windows, blocked
+
+
+def is_usage_limit_error(event: dict[str, Any]) -> bool:
+    """True for the `codex exec --json` error event emitted when quota is exhausted."""
+    return event.get("type") == "error" and "usage limit" in str(event.get("message", "")).lower()
+
+
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+class CodexProvider(Provider):
+    name = "codex"
+    display_name = "OpenAI Codex CLI"
+    executable = "codex"
+
+    def __init__(self, runner=None, *, rpc_factory: Callable[[], Any] | None = None,
+                 codex_home: Path | None = None) -> None:
+        super().__init__(runner)
+        self._rpc_factory = rpc_factory or (lambda: JsonRpcStdioClient(["codex", "app-server"]))
+        self._codex_home = codex_home
+
+    def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
+        if not self.is_installed():
+            return QuotaReport(self.name, error="codex CLI not found on PATH")
+        report = self._from_app_server()
+        if report.ok and report.windows:
+            return report
+        fallback = self._from_session_logs()
+        if fallback.ok:
+            fallback.error = None
+            fallback.source += f" (app-server failed: {report.error})"
+            return fallback
+        return report
+
+    def _from_app_server(self) -> QuotaReport:
+        source = "codex app-server account/rateLimits/read"
+        try:
+            with self._rpc_factory() as rpc:
+                rpc.request("initialize", {"clientInfo": {"name": "agent-hopper", "version": __version__}})
+                rpc.notify("initialized")
+                result = rpc.request("account/rateLimits/read")
+        except (JsonRpcError, OSError) as exc:
+            return QuotaReport(self.name, source=source, error=str(exc)[:300])
+        windows, blocked = parse_app_server_limits(result or {})
+        if not windows:
+            return QuotaReport(self.name, source=source, blocked=blocked,
+                               error="no rate-limit windows in response (signed in with ChatGPT?)")
+        return QuotaReport(self.name, windows=windows, blocked=blocked, source=source)
+
+    def _from_session_logs(self, max_files: int = 20) -> QuotaReport:
+        root = (self._codex_home or _codex_home()) / "sessions"
+        source = f"session logs ({root})"
+        files = sorted(root.glob("*/*/*/rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in files[:max_files]:
+            snapshot = None
+            try:
+                with path.open(encoding="utf-8") as fh:
+                    for line in fh:
+                        if '"rate_limits"' not in line:
+                            continue
+                        try:
+                            rl = json.loads(line).get("payload", {}).get("rate_limits")
+                        except json.JSONDecodeError:
+                            continue
+                        if rl and (rl.get("primary") or rl.get("secondary")):
+                            snapshot = rl
+            except OSError:
+                continue
+            if snapshot:
+                windows, blocked = parse_rollout_limits(snapshot)
+                # A window whose reset time has passed says nothing about now.
+                now = datetime.now(timezone.utc)
+                fresh = [w for w in windows if w.resets_at is None or w.resets_at > now]
+                if not fresh:
+                    return QuotaReport(self.name, source=source,
+                                       error="newest session-log snapshot has expired")
+                return QuotaReport(self.name, windows=fresh,
+                                   blocked=blocked and len(fresh) == len(windows),
+                                   source=f"{source}, possibly stale: {path.name}")
+        return QuotaReport(self.name, source=source, error="no rate-limit snapshot in recent session logs")
