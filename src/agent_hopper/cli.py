@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import __version__, registry, wizard
 from . import config as config_mod
+from . import display, orchestrator
 from . import delegate as delegate_mod
 from . import handover as handover_mod
 from . import review as review_mod
@@ -204,26 +205,6 @@ def _agent_for_run(args: argparse.Namespace) -> config_mod.AgentSpec:
     return config_mod.AgentSpec(args.provider, args.model, args.effort)
 
 
-def _print_event(event: run_mod.AgentEvent) -> None:
-    if event.kind == run_mod.SESSION:
-        print(f"· session {event.data.get('session_id')}" +
-              (f" ({event.data['model']})" if event.data.get("model") else ""), file=sys.stderr)
-    elif event.kind == run_mod.TOOL_CALL:
-        print(f"→ {event.text[:200]}", file=sys.stderr)
-    elif event.kind == run_mod.TOOL_RESULT:
-        mark = "✓" if event.data.get("ok", True) else "✗"
-        first = event.text.strip().splitlines()[0][:160] if event.text.strip() else ""
-        print(f"  {mark} {first}", file=sys.stderr)
-    elif event.kind == run_mod.QUOTA:
-        rep = event.data["report"]
-        windows = ", ".join(f"{w.label} {w.used:.0%}" for w in rep.windows)
-        print(f"· quota {windows}" + (" BLOCKED" if rep.blocked else ""), file=sys.stderr)
-    elif event.kind == run_mod.ERROR:
-        print(f"! {event.text}", file=sys.stderr)
-    elif event.kind == run_mod.MESSAGE:
-        print(event.text)
-
-
 def _read_prompt(args: argparse.Namespace) -> tuple[str, str]:
     """(task, prompt): the task as the user stated it, and what the first agent gets."""
     extra = sys.stdin.read() if args.prompt == "-" else (args.prompt or "")
@@ -274,7 +255,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             if args.json:
                 print(json.dumps({"event": event.to_dict()}), flush=True)
             else:
-                _print_event(event)
+                display.event(event)
     except KeyboardInterrupt:
         agent_run.cancel()
         print("\ncancelled", file=sys.stderr)
@@ -294,8 +275,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     return EXIT_QUOTA if result.quota_exhausted else 1
 
 
-def cmd_run_chain(args: argparse.Namespace) -> int:
-    """Run a configured role with automatic handover down its fallback list."""
+def _run_options(args: argparse.Namespace) -> orchestrator.RunOptions:
+    return orchestrator.RunOptions(
+        workdir=Path(args.cwd or ".").resolve(), access=args.access, timeout=args.timeout,
+        poll_interval=args.quota_poll, system=args.system, delegate=not args.no_delegate,
+        review=not args.no_review, handover=not args.no_handover, model=args.model, effort=args.effort)
+
+
+def _checked_config(args: argparse.Namespace) -> config_mod.Config:
     cfg = _load_config(args)
     if cfg is None:
         raise SystemExit("error: no config found; pass --provider or create one with: agent-hopper init")
@@ -303,71 +290,44 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
     if errors:
         for issue in errors:
             print(f"error: {issue}", file=sys.stderr)
-        return 2
+        raise SystemExit(2)
+    return cfg
+
+
+def cmd_run_chain(args: argparse.Namespace) -> int:
+    """Run a configured role with automatic handover down its fallback list."""
+    cfg = _checked_config(args)
     task, prompt = _read_prompt(args)
-    workdir = Path(args.cwd or ".").resolve()
-    providers = {}
-    for _, _, spec in cfg.agents():
-        if spec.provider not in providers:
-            try:
-                providers[spec.provider] = registry.get(spec.provider)()
-            except registry.ProviderLoadError as exc:
-                print(f"warning: {exc}", file=sys.stderr)
+    opts = _run_options(args)
 
     def on_notice(text):
         if args.json:
             print(json.dumps({"notice": text}), flush=True)
         else:
-            print(f"» {text}", file=sys.stderr)
-
-    role_name = args.role
-    if role_name == "auto":
-        if args.from_handoff:
-            role_name = "lead"
-        else:
-            chosen = router_mod.route(cfg, task, providers, workdir=workdir, on_notice=on_notice)
-            role_name = chosen.role
-            on_notice(f"receptionist: {chosen.role} ({chosen.reason})" if chosen.by_receptionist
-                      else f"routing to {chosen.role}: {chosen.reason}")
-    if role_name not in cfg.roles:
-        raise SystemExit(f"error: the config has no [roles.{role_name}]")
-    role = cfg.roles[role_name]
-    if args.no_handover:
-        role = dataclasses.replace(role, fallbacks=[])
-    if args.model or args.effort:  # overrides apply to the primary agent only
-        p = role.primary
-        role = dataclasses.replace(role, primary=config_mod.AgentSpec(p.provider, args.model or p.model,
-                                                                      args.effort or p.effort))
+            display.notice(text)
 
     def on_event(spec, event):
         if args.json:
             print(json.dumps({"agent": spec.describe(), "event": event.to_dict()}), flush=True)
         else:
-            _print_event(event)
+            display.event(event)
 
-    system, servers = args.system, []
-    lead_provider = providers.get(role.primary.provider)
-    if (role.name == "lead" and not args.no_delegate and delegate_mod.delegate_roles(cfg)
-            and lead_provider is not None and not lead_provider.supports_mcp):
-        on_notice(f"lead runs on {lead_provider.name}, which cannot load MCP servers per run; "
-                  "it will do every subtask itself")
-    elif role.name == "lead" and not args.no_delegate and delegate_mod.delegate_roles(cfg):
-        system = delegate_mod.lead_instructions(cfg) + (f"\n\n{args.system}" if args.system else "")
-        servers = [delegate_mod.server_spec(cfg.path, workdir, args.access)]  # args.access: ceiling or None
-        on_notice("lead can delegate to: " + ", ".join(delegate_mod.delegate_roles(cfg)))
-
-    access = config_mod.effective_access(role.access, args.access)
-    on_notice(f"{role.name} access: {access}" + (" (from the config)" if role.access and access == role.access
-                                                  else ""))
-    if role.critic and not args.no_review:
-        on_notice(f"{role.name} work will be reviewed by {role.critic.describe()} "
-                  f"(up to {role.critic_rounds} round(s))")
-    runner = review_mod.ReviewedRunner(
-        role, cfg.handover, providers, workdir=workdir, access=access,
-        timeout=args.timeout, poll_interval=args.quota_poll, system_prompt=system, mcp_servers=servers,
-        on_event=on_event, on_notice=on_notice)
+    providers = orchestrator.load_providers(cfg, lambda w: print(f"warning: {w}", file=sys.stderr))
+    role_name = args.role
+    if role_name == "auto":
+        if args.from_handoff:
+            role_name = "lead"
+        else:
+            chosen = router_mod.route(cfg, task, providers, workdir=opts.workdir, on_notice=on_notice)
+            role_name = chosen.role
+            on_notice(f"receptionist: {chosen.role} ({chosen.reason})" if chosen.by_receptionist
+                      else f"routing to {chosen.role}: {chosen.reason}")
+    if role_name not in cfg.roles:
+        raise SystemExit(f"error: the config has no [roles.{role_name}]")
     try:
-        reviewed = runner.run(task, prompt=prompt, resume=args.resume, review=not args.no_review)
+        role, reviewed = orchestrator.run_role(cfg, role_name, task, providers=providers, opts=opts,
+                                               on_event=on_event, on_notice=on_notice, prompt=prompt,
+                                               resume=args.resume)
     except KeyboardInterrupt:
         print("\ncancelled", file=sys.stderr)
         return 130
@@ -385,12 +345,7 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
                           "stopped": a.stopped.reason if a.stopped else None,
                           "ok": a.result.ok if a.result else None} for a in chain.attempts]}}), flush=True)
     else:
-        used = list(dict.fromkeys(a.agent.describe() for c in reviewed.chains for a in c.attempts if a.result))
-        status = "done" if chain.ok else ("OUT OF QUOTA" if chain.out_of_quota else "failed")
-        handoffs = reviewed.handoffs
-        print(f"· {status}; agents used: {', '.join(used) or 'none'}"
-              + (f"; {len(handoffs)} handover(s)" if handoffs else "")
-              + (f"; {reviewed.summary()}" if role.critic and not args.no_review else ""), file=sys.stderr)
+        print(f"· {orchestrator.status_line(role, reviewed, opts)}", file=sys.stderr)
         if not chain.ok and chain.final and chain.final.error and not chain.out_of_quota:
             print(f"! {chain.final.error}", file=sys.stderr)
     if chain.ok:
