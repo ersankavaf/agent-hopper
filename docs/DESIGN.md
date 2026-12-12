@@ -1,8 +1,9 @@
 # agent-hopper — Tasarım taslağı
 
 > Durum: erken aşama. Çalışanlar: sağlayıcı plugin sistemi, `quota` komutu,
-> kurulum dosyası (`init`, `config`), tek bir agent'ı headless çalıştırma (`run`).
-> Henüz yok: resepsiyonist yönlendirmesi, iş bölme, aktör–kritik döngüsü, otomatik devir.
+> kurulum dosyası (`init`, `config`), agent'ı headless çalıştırma (`run`), kota
+> eşiğinde otomatik devir. Henüz yok: resepsiyonist yönlendirmesi, iş bölme,
+> aktör–kritik döngüsü.
 
 ## Amaç
 
@@ -88,19 +89,37 @@ Kullanıcı ──▶ Resepsiyonist ──▶ Lead / Orta / Basit
   (ör. Claude tasarlar, Codex eleştirir); farklı modeller farklı hataları yakalar.
 - Döngü sınırı gerekir (ör. en fazla N tur ya da kritik "onay" diyene kadar).
 
-## Kota dolunca devir (handover)
+## Kota dolunca devir (handover) — uygulandı
 
-1. Agent'ın kalan kotası izlenir.
-2. "Toparla" eşiğine gelince agent yeni iş almayı bırakır ve durumu yazar.
-3. "Bırak" eşiğinde iş, aynı seviyedeki yedek sağlayıcıya geçer.
+`agent-hopper run` bir rolü config'ten çalıştırırken devir varsayılan olarak açık
+(`src/agent_hopper/handover.py`). Rolün adayları sırayla: primary, sonra `fallbacks`.
 
-Devir paketi:
+**Eşikler** kalan kota üzerinden, izlenen pencerelerin (`handover.windows`)
+en dolusuna bakılarak:
 
-- `HANDOFF.md`: hedef, verilen kararlar ve gerekçeleri, yapılanlar,
-  kalan adımlar, açık sorular, dokunulan dosyalar.
-- **git commit / branch:** kodun tam hâli; yeni agent diff'i de görebilir.
-- Görev listesinin makine tarafından okunur hâli (ör. `tasks.json`), böylece
-  orkestratör yarım kalan alt işleri yeniden atayabilir.
+| Kalan kota | Ne olur |
+|---|---|
+| `> wrap_up_remaining` | çalışmaya devam |
+| `switch < kalan ≤ wrap_up` | agent durdurulur, **aynı oturuma dönülüp** (salt okunur) devir notu yazdırılır, sonra yedeğe geçilir |
+| `≤ switch_remaining` ya da limit doldu | not isteyecek kota yok: not, agent'ın yaptıklarından (araç çağrıları, yazdığı dosyalar, son mesajı) **mekanik** olarak çıkarılır |
+
+- **Başlamadan kontrol:** Toparlama bölgesindeki bir agent hiç başlatılmaz, sıradakine geçilir.
+- **Kota kaynağı:** Akıştaki `quota` olayları (Claude, ücretsiz) ya da akıtmayan
+  sağlayıcılar için `--quota-poll` aralığında `read_quota()` (Codex, ücretsiz).
+- **Kota dışı hata devretmez:** Gerçek bir hata başka bir agent'a geçmekle çözülmez.
+- **Devir notu:** `<workdir>/.agent-hopper/handoffs/<zaman>-<rol>-<sağlayıcı>.md`.
+  İçinde: kimden/kime/neden, orijinal görev, not (Goal / Done so far / Current state /
+  Remaining steps / Open questions / Next immediate step), agent-hopper'ın kaydettiği
+  dosya listesi, varsa `git status`.
+- **Devralan agent** orijinal görevi ve notu alır, önce dosyaların durumunu
+  kendisi kontrol etmesi söylenir (not eksik olabilir; gerçek denemede de öyleydi:
+  ilk agent'ın komutu yarıda kesilmişti ve devralan bunu kontrol edip düzeltti).
+- **Herkes kotasızsa** zincir durur, son not kalır; sonra elle:
+  `agent-hopper run --from-handoff <dosya>`.
+
+Henüz yok: git commit/branch ile kod durumunu dondurmak, makine tarafından
+okunur görev listesi (`tasks.json`). Bunlar iş bölme (lead → orta/basit) gelince
+anlamlı olacak.
 
 ## Mimari: her şey plugin
 

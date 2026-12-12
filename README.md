@@ -10,7 +10,7 @@ kullanan çoklu-agent orkestratörü:
 - Sağlayıcılar plugin: yeni bir servis, agent-hopper'a dokunmadan eklenir.
 
 Durum: erken aşama. Şu an çalışan: sağlayıcı plugin sistemi, `quota` komutu,
-kurulum dosyası ve tek bir agent'ı headless çalıştırma.
+kurulum dosyası, agent'ı headless çalıştırma ve kota eşiğinde otomatik devir.
 
 ## Kurulum
 
@@ -27,7 +27,9 @@ agent-hopper init               # kurulum sihirbazı: sağlayıcılar, roller, k
 agent-hopper init --defaults    # soru sormadan önerilen ayarlarla
 agent-hopper config show        # kurulumun özeti
 agent-hopper config check       # kurulumu doğrula (model, effort, eşikler)
-agent-hopper run "görev"        # lead rolünün agent'ını çalıştır, ne yaptığını canlı göster
+agent-hopper run "görev"        # lead rolünü çalıştır; kota azalınca yedeğe kendisi devreder
+agent-hopper run --from-handoff .agent-hopper/handoffs/<dosya>.md   # kalan işi elle devam ettir
+agent-hopper run --no-handover "görev"                              # sadece primary agent
 agent-hopper run --role simple --access read-only "görev"
 agent-hopper run --provider codex --model gpt-6-luna "görev"
 agent-hopper run --resume <session_id> "devam et"

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import __version__, registry, wizard
 from . import config as config_mod
+from . import handover as handover_mod
 from . import run as run_mod
 from .quota import QuotaReport
 
@@ -222,7 +223,29 @@ def _print_event(event: run_mod.AgentEvent) -> None:
         print(event.text)
 
 
+def _read_prompt(args: argparse.Namespace) -> tuple[str, str]:
+    """(task, prompt): the task as the user stated it, and what the first agent gets."""
+    extra = sys.stdin.read() if args.prompt == "-" else (args.prompt or "")
+    if args.from_handoff:
+        text = Path(args.from_handoff).read_text(encoding="utf-8")
+        prompt = handover_mod.prompt_from_handoff_file(text)
+        m = handover_mod._TASK_SECTION.search(text)
+        task = m["task"] if m else extra or "(continued from a handoff)"
+        if extra:
+            prompt += f"\n\n# Additional instructions from the user\n\n{extra}"
+        return task, prompt
+    if not extra.strip():
+        raise SystemExit("error: give a task (or '-' to read it from stdin, or --from-handoff FILE)")
+    return extra, extra
+
+
+def _wants_handover(args: argparse.Namespace) -> bool:
+    return not args.provider and not args.no_handover
+
+
 def cmd_run(args: argparse.Namespace) -> int:
+    if _wants_handover(args):
+        return cmd_run_chain(args)
     spec = _agent_for_run(args)
     try:
         provider = registry.get(spec.provider)()
@@ -238,7 +261,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"error: {c.message}", file=sys.stderr)
         return 2
 
-    prompt = args.prompt if args.prompt != "-" else sys.stdin.read()
+    _, prompt = _read_prompt(args)
     request = run_mod.RunRequest(prompt=prompt, workdir=Path(args.cwd or "."), model=spec.model,
                                  effort=spec.effort, access=args.access, resume=args.resume,
                                  system_prompt=args.system, timeout=args.timeout)
@@ -273,6 +296,75 @@ def cmd_run(args: argparse.Namespace) -> int:
     return EXIT_QUOTA if result.quota_exhausted else 1
 
 
+def cmd_run_chain(args: argparse.Namespace) -> int:
+    """Run a configured role with automatic handover down its fallback list."""
+    cfg = _load_config(args)
+    if cfg is None:
+        raise SystemExit("error: no config found; pass --provider or create one with: agent-hopper init")
+    if args.role not in cfg.roles:
+        raise SystemExit(f"error: the config has no [roles.{args.role}]")
+    errors = [i for i in config_mod.validate(cfg) if i.level == "error"]
+    if errors:
+        for issue in errors:
+            print(f"error: {issue}", file=sys.stderr)
+        return 2
+    role = cfg.roles[args.role]
+    if args.model or args.effort:  # overrides apply to the primary agent only
+        p = role.primary
+        role = config_mod.RoleConfig(role.name, config_mod.AgentSpec(p.provider, args.model or p.model,
+                                                                     args.effort or p.effort),
+                                     role.fallbacks, role.critic, role.critic_rounds)
+    task, prompt = _read_prompt(args)
+    providers = {}
+    for spec in [role.primary, *role.fallbacks]:
+        if spec.provider not in providers:
+            try:
+                providers[spec.provider] = registry.get(spec.provider)()
+            except registry.ProviderLoadError as exc:
+                print(f"warning: {exc}", file=sys.stderr)
+
+    def on_event(spec, event):
+        if args.json:
+            print(json.dumps({"agent": spec.describe(), "event": event.to_dict()}), flush=True)
+        else:
+            _print_event(event)
+
+    def on_notice(text):
+        if args.json:
+            print(json.dumps({"notice": text}), flush=True)
+        else:
+            print(f"» {text}", file=sys.stderr)
+
+    runner = handover_mod.HandoverRunner(
+        role, cfg.handover, providers, workdir=Path(args.cwd or ".").resolve(), access=args.access,
+        timeout=args.timeout, poll_interval=args.quota_poll, system_prompt=args.system,
+        on_event=on_event, on_notice=on_notice)
+    try:
+        chain = runner.run(task, prompt=prompt, resume=args.resume)
+    except KeyboardInterrupt:
+        print("\ncancelled", file=sys.stderr)
+        return 130
+
+    if args.json:
+        print(json.dumps({"result": {
+            "ok": chain.ok, "out_of_quota": chain.out_of_quota,
+            "handoffs": [str(p) for p in chain.handoffs],
+            "final": chain.final.to_dict() if chain.final else None,
+            "attempts": [{"agent": a.agent.describe(), "skipped": a.skipped,
+                          "stopped": a.stopped.reason if a.stopped else None,
+                          "ok": a.result.ok if a.result else None} for a in chain.attempts]}}), flush=True)
+    else:
+        used = [a.agent.describe() for a in chain.attempts if a.result]
+        status = "done" if chain.ok else ("OUT OF QUOTA" if chain.out_of_quota else "failed")
+        print(f"· {status}; agents used: {', '.join(used) or 'none'}"
+              + (f"; {len(chain.handoffs)} handover(s)" if chain.handoffs else ""), file=sys.stderr)
+        if not chain.ok and chain.final and chain.final.error and not chain.out_of_quota:
+            print(f"! {chain.final.error}", file=sys.stderr)
+    if chain.ok:
+        return 0
+    return EXIT_QUOTA if chain.out_of_quota else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-hopper", description=__doc__)
     parser.add_argument("--version", action="version", version=f"agent-hopper {__version__}")
@@ -289,7 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
     i.set_defaults(func=cmd_init)
 
     r = sub.add_parser("run", help="run one agent headless and stream what it does")
-    r.add_argument("prompt", help="the task; '-' reads it from stdin")
+    r.add_argument("prompt", nargs="?", help="the task; '-' reads it from stdin")
     r.add_argument("--role", default="lead", choices=list(config_mod.ROLES),
                    help="use this role's agent from the config (default: lead)")
     r.add_argument("--provider", help="run this provider directly instead of a configured role")
@@ -302,6 +394,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--system", metavar="TEXT", help="extra instructions appended to the system prompt")
     r.add_argument("--timeout", type=float, help="stop after this many seconds")
     r.add_argument("--json", action="store_true", help="print normalized events and the result as JSONL")
+    r.add_argument("--no-handover", action="store_true",
+                   help="run only the role's primary agent, without moving to fallbacks")
+    r.add_argument("--from-handoff", metavar="FILE", help="continue a task from a saved handover note")
+    r.add_argument("--quota-poll", type=float, default=60.0, metavar="SECONDS",
+                   help="how often to check quota for providers that do not stream it (default: 60)")
     r.set_defaults(func=cmd_run)
 
     c = sub.add_parser("config", help="inspect the setup file")

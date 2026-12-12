@@ -1,0 +1,402 @@
+"""Automatic handover: when an agent's quota runs low, move its work to the
+next agent of the same role, with everything the next agent needs.
+
+Thresholds come from [handover] in the config, written as quota *left*:
+
+    remaining > wrap_up_remaining          keep working
+    switch < remaining <= wrap_up          wrap up: stop the agent, resume its
+                                           session once and ask it to write the
+                                           handover note, then switch
+    remaining <= switch_remaining          switch now: no quota left for a note,
+                                           so the note is built from what the
+                                           agent did (tools, files, messages)
+
+The same rule decides before an agent starts: one already in the wrap-up zone
+is skipped.
+
+Quota comes from `quota` events in the run stream (free, Claude) and, for
+providers that do not stream it, from polling `read_quota()` (free, Codex).
+
+Every handover is saved as Markdown under <workdir>/.agent-hopper/handoffs/,
+so a task can also be picked up later by hand: `agent-hopper run --from-handoff FILE`.
+"""
+
+from __future__ import annotations
+
+import queue
+import re
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from .config import AgentSpec, Config, HandoverRules, RoleConfig
+from .providers.base import Provider
+from .quota import QuotaReport
+from .run import ERROR, MESSAGE, QUOTA, TOOL_CALL, TOOL_RESULT, AgentEvent, RunRequest, RunResult
+
+OK, WRAP_UP, SWITCH = "ok", "wrap_up", "switch"
+HANDOFF_DIR = Path(".agent-hopper") / "handoffs"
+
+
+# -------------------------------------------------------------------- decision
+
+@dataclass(frozen=True)
+class Decision:
+    level: str  # ok / wrap_up / switch
+    remaining: float | None = None  # lowest remaining fraction among the watched windows
+    window: str | None = None  # the window that decided
+    reason: str = ""
+
+
+def decide(report: QuotaReport | None, rules: HandoverRules) -> Decision:
+    """Where a provider stands against the handover thresholds."""
+    if report is None or not report.ok:
+        return Decision(OK, reason="quota unknown")
+    if report.blocked:
+        return Decision(SWITCH, 0.0, None, "provider reports the limit is reached")
+    watched = [w for w in report.windows if w.id in rules.windows] or report.windows
+    if not watched:
+        return Decision(OK, reason="no quota windows reported")
+    lowest = min(watched, key=lambda w: w.remaining)
+    left = lowest.remaining
+    why = f"{left:.0%} left in the {lowest.label} window"
+    # Small tolerance: providers report whole percents, and 1 - 0.97 is 0.0300...03.
+    if left <= rules.switch_remaining + 1e-9:
+        return Decision(SWITCH, left, lowest.id, why)
+    if left <= rules.wrap_up_remaining + 1e-9:
+        return Decision(WRAP_UP, left, lowest.id, why)
+    return Decision(OK, left, lowest.id, why)
+
+
+# --------------------------------------------------------------------- handoff
+
+WRAP_UP_PROMPT = """STOP WORKING NOW. Your usage quota is almost used up and another agent will \
+continue this task. Do not change any more files and do not run any more commands.
+
+Write a handover note for the agent who takes over. Reply with Markdown only, using exactly \
+these sections:
+
+## Goal
+## Done so far
+## Current state
+(files created or changed, what works, what is broken or half-done)
+## Remaining steps
+## Open questions and risks
+## Next immediate step
+"""
+
+TAKEOVER_PROMPT = """You are taking over a task from another AI agent ({from_agent}) that had to stop \
+because its usage quota ran out. Its work so far is already in the working directory.
+
+First check the current state of the files yourself; the note below may be incomplete. \
+Then continue the task until it is done.
+
+# Original task
+
+{task}
+
+# Handover note
+
+{note}
+"""
+
+
+@dataclass
+class Activity:
+    """What an agent did during one run, collected from its events."""
+
+    tool_calls: list[str] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)  # paths written or edited
+    messages: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    _WRITE_TOOLS = ("Write", "Edit", "NotebookEdit", "MultiEdit")
+
+    def add(self, event: AgentEvent) -> None:
+        if event.kind == TOOL_CALL:
+            self.tool_calls.append(event.text)
+            name, inp = event.data.get("name"), event.data.get("input") or {}
+            if name in self._WRITE_TOOLS and inp.get("file_path"):
+                self._file(inp["file_path"])
+        elif event.kind == TOOL_RESULT and event.data.get("name") == "file_change":
+            for change in event.data.get("changes") or []:
+                if change.get("path"):
+                    self._file(change["path"])
+        elif event.kind == MESSAGE:
+            self.messages.append(event.text)
+        elif event.kind == ERROR:
+            self.errors.append(event.text)
+
+    def _file(self, path: str) -> None:
+        if path not in self.files:
+            self.files.append(path)
+
+
+def git_state(workdir: Path) -> str | None:
+    """`git status --short` for the handoff, if the workdir is a git repo."""
+    try:
+        res = subprocess.run(["git", "status", "--short"], cwd=workdir, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+@dataclass
+class Handoff:
+    task: str
+    role: str
+    from_agent: AgentSpec
+    to_agent: AgentSpec | None  # None: nobody left to take over
+    reason: str
+    note: str | None  # written by the agent itself; None if it had no quota left
+    activity: Activity
+    from_session: str | None = None
+    git_status: str | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    def mechanical_note(self) -> str:
+        a = self.activity
+        lines = ["_The previous agent had no quota left to write a note. "
+                 "This summary was built from what it did._", "", "## Files it wrote or edited"]
+        lines += [f"- {f}" for f in a.files] or ["- (none recorded)"]
+        lines += ["", "## Its last actions"]
+        lines += [f"- {t}" for t in a.tool_calls[-15:]] or ["- (none recorded)"]
+        if a.messages:
+            lines += ["", "## Its last message", "", a.messages[-1]]
+        if a.errors:
+            lines += ["", "## Errors", ""] + [f"- {e}" for e in a.errors[-5:]]
+        return "\n".join(lines)
+
+    @property
+    def effective_note(self) -> str:
+        return self.note.strip() if self.note and self.note.strip() else self.mechanical_note()
+
+    def to_markdown(self) -> str:
+        to = self.to_agent.describe() if self.to_agent else "nobody (every agent for this role is out of quota)"
+        head = [
+            f"# Handover: {self.role}",
+            "",
+            f"- **When:** {self.created_at.isoformat(timespec='seconds')}",
+            f"- **From:** {self.from_agent.describe()}" + (f" (session `{self.from_session}`)" if self.from_session else ""),
+            f"- **To:** {to}",
+            f"- **Why:** {self.reason}",
+            "",
+            "## Original task",
+            "",
+            self.task.strip(),
+            "",
+            "# Note",
+            "",
+            self.effective_note,
+        ]
+        if self.note and self.activity.files:  # the mechanical note already lists them
+            head += ["", "## Files written or edited (recorded by agent-hopper)", ""]
+            head += [f"- {f}" for f in self.activity.files]
+        if self.git_status:
+            head += ["", "## git status at handover", "", "```", self.git_status, "```"]
+        return "\n".join(head) + "\n"
+
+    def save(self, workdir: Path) -> Path:
+        folder = workdir / HANDOFF_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = self.created_at.strftime("%Y%m%d-%H%M%S")
+        path = folder / f"{stamp}-{self.role}-{self.from_agent.provider}.md"
+        n = 1
+        while path.exists():
+            n += 1
+            path = folder / f"{stamp}-{self.role}-{self.from_agent.provider}-{n}.md"
+        path.write_text(self.to_markdown(), encoding="utf-8")
+        return path
+
+
+def takeover_prompt(task: str, from_agent: str, note: str) -> str:
+    return TAKEOVER_PROMPT.format(task=task.strip(), from_agent=from_agent, note=note.strip())
+
+
+_TASK_SECTION = re.compile(r"## Original task\n\n(?P<task>.*?)\n\n# Note\n", re.S)
+
+
+def prompt_from_handoff_file(text: str) -> str:
+    """Turn a saved handoff file into a prompt for whoever picks it up."""
+    m = _TASK_SECTION.search(text)
+    from_m = re.search(r"\*\*From:\*\* (.+)", text)
+    task = m["task"] if m else "(see the handover note below)"
+    note = text.split("\n# Note\n", 1)[1] if "\n# Note\n" in text else text
+    return takeover_prompt(task, from_m[1] if from_m else "another agent", note)
+
+
+# ----------------------------------------------------------------------- chain
+
+@dataclass
+class Attempt:
+    agent: AgentSpec
+    result: RunResult | None = None  # None when the agent was skipped
+    skipped: str | None = None  # why it was skipped
+    stopped: Decision | None = None  # set when agent-hopper stopped it for quota
+
+
+@dataclass
+class ChainResult:
+    ok: bool
+    final: RunResult | None
+    attempts: list[Attempt] = field(default_factory=list)
+    handoffs: list[Path] = field(default_factory=list)
+    out_of_quota: bool = False  # every agent of the role ran out
+
+    @property
+    def final_text(self) -> str:
+        return self.final.final_text if self.final else ""
+
+
+EventHook = Callable[[AgentSpec, AgentEvent], None]
+NoticeHook = Callable[[str], None]
+
+
+class HandoverRunner:
+    """Runs one role's task, moving it down the role's fallback list whenever
+    the current agent's quota gets too low."""
+
+    def __init__(self, role: RoleConfig, rules: HandoverRules, providers: dict[str, Provider], *,
+                 workdir: Path, access: str = "workspace-write", timeout: float | None = None,
+                 poll_interval: float = 60.0, wrap_up_timeout: float = 300.0, system_prompt: str | None = None,
+                 on_event: EventHook | None = None, on_notice: NoticeHook | None = None) -> None:
+        self.role, self.rules, self.providers = role, rules, providers
+        self.system_prompt = system_prompt
+        self.workdir, self.access, self.timeout = Path(workdir), access, timeout
+        self.poll_interval, self.wrap_up_timeout = poll_interval, wrap_up_timeout
+        self.on_event = on_event or (lambda spec, event: None)
+        self.notice = on_notice or (lambda text: None)
+
+    @classmethod
+    def from_config(cls, config: Config, role: str, providers: dict[str, Provider], **kwargs) -> "HandoverRunner":
+        return cls(config.roles[role], config.handover, providers, **kwargs)
+
+    # -- public -------------------------------------------------------------
+
+    def run(self, task: str, *, prompt: str | None = None, resume: str | None = None) -> ChainResult:
+        """`task` is the original task (kept in every handoff); `prompt` is what
+        the first agent gets (defaults to the task; differs for --from-handoff)."""
+        candidates = [self.role.primary, *self.role.fallbacks]
+        chain = ChainResult(ok=False, final=None)
+        prompt = prompt or task
+
+        for index, spec in enumerate(candidates):
+            attempt = Attempt(spec)
+            chain.attempts.append(attempt)
+            provider = self.providers.get(spec.provider)
+            if provider is None or not provider.can_run:
+                attempt.skipped = f"provider '{spec.provider}' is not available or cannot run agents"
+                self.notice(f"skipping {spec.describe()}: {attempt.skipped}")
+                continue
+            before = decide(self._read_quota(provider), self.rules)
+            if before.level != OK:
+                attempt.skipped = before.reason
+                self.notice(f"skipping {spec.describe()}: {before.reason}")
+                continue
+
+            self.notice(f"{self.role.name}: starting {spec.describe()}" + (f" ({before.reason})" if before.remaining is not None else ""))
+            result, activity, stopped = self._run_one(provider, spec, prompt, resume if index == 0 else None)
+            attempt.result, attempt.stopped = result, stopped
+            chain.final = result
+
+            if stopped is None and result.ok:
+                chain.ok = True
+                return chain
+            if stopped is None and not result.quota_exhausted:
+                return chain  # a real failure: handing over would not help
+
+            level = stopped.level if stopped else SWITCH
+            reason = stopped.reason if stopped else (result.error or "quota exhausted")
+            note = None
+            if level == WRAP_UP and result.session_id:
+                self.notice(f"{spec.provider}: {reason}; asking the agent to write a handover note")
+                note = self._ask_for_note(provider, spec, result.session_id)
+            nxt = candidates[index + 1] if index + 1 < len(candidates) else None
+            handoff = Handoff(task=task, role=self.role.name, from_agent=spec, to_agent=nxt, reason=reason,
+                              note=note, activity=activity, from_session=result.session_id,
+                              git_status=git_state(self.workdir))
+            path = handoff.save(self.workdir)
+            chain.handoffs.append(path)
+            self.notice(f"handover saved: {path}" + (f" -> {nxt.describe()}" if nxt else ""))
+            prompt = takeover_prompt(task, spec.describe(), handoff.effective_note)
+
+        chain.out_of_quota = True
+        self.notice(f"{self.role.name}: no agent with quota left; resume later with "
+                    f"agent-hopper run --from-handoff {chain.handoffs[-1]}" if chain.handoffs
+                    else f"{self.role.name}: no agent with quota left")
+        return chain
+
+    # -- internals ----------------------------------------------------------
+
+    def _read_quota(self, provider: Provider) -> QuotaReport | None:
+        try:
+            return provider.read_quota(allow_spend=False)
+        except Exception as exc:  # a plugin bug must not stop the work
+            self.notice(f"{provider.name}: could not read quota ({exc})")
+            return None
+
+    def _request(self, spec: AgentSpec, prompt: str, *, resume: str | None = None, access: str | None = None,
+                 timeout: float | None = None) -> RunRequest:
+        return RunRequest(prompt=prompt, workdir=self.workdir, model=spec.model, effort=spec.effort,
+                          access=access or self.access, resume=resume, timeout=timeout or self.timeout,
+                          system_prompt=self.system_prompt)
+
+    def _run_one(self, provider: Provider, spec: AgentSpec, prompt: str,
+                 resume: str | None) -> tuple[RunResult, Activity, Decision | None]:
+        run = provider.run(self._request(spec, prompt, resume=resume))
+        events: queue.Queue[AgentEvent | None] = queue.Queue()
+
+        def pump() -> None:
+            try:
+                for event in run:
+                    events.put(event)
+            finally:
+                events.put(None)
+
+        worker = threading.Thread(target=pump, daemon=True)
+        worker.start()
+        activity, stopped = Activity(), None
+        last_quota = time.monotonic()
+
+        def check(report: QuotaReport | None) -> None:
+            nonlocal stopped
+            if stopped is not None:
+                return
+            d = decide(report, self.rules)
+            if d.level != OK:
+                stopped = d
+                self.notice(f"{spec.provider}: {d.reason}; stopping the agent")
+                run.cancel()
+
+        while True:
+            try:
+                event = events.get(timeout=min(self.poll_interval, 5.0))
+            except queue.Empty:
+                event = ...
+            if event is None:
+                break
+            if isinstance(event, AgentEvent):
+                activity.add(event)
+                self.on_event(spec, event)
+                if event.kind == QUOTA:
+                    last_quota = time.monotonic()
+                    check(event.data.get("report"))
+            if stopped is None and time.monotonic() - last_quota >= self.poll_interval:
+                last_quota = time.monotonic()
+                check(self._read_quota(provider))
+        worker.join(timeout=5)
+        return run.result, activity, stopped
+
+    def _ask_for_note(self, provider: Provider, spec: AgentSpec, session_id: str) -> str | None:
+        run = provider.run(self._request(spec, WRAP_UP_PROMPT, resume=session_id, access="read-only",
+                                         timeout=self.wrap_up_timeout))
+        for event in run:
+            self.on_event(spec, event)
+        if run.result.ok and run.result.final_text.strip():
+            return run.result.final_text
+        self.notice(f"{spec.provider}: could not write a note ({run.result.error}); using a summary of its actions")
+        return None
