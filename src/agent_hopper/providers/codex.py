@@ -106,7 +106,10 @@ def mcp_flags(servers) -> list[str]:
         args += ["-c", f"{key}.command={_toml_str(server.command)}",
                  "-c", f"{key}.args=[{', '.join(_toml_str(a) for a in server.args)}]",
                  "-c", f"{key}.tool_timeout_sec={server.tool_timeout_s}",
-                 "-c", f"{key}.startup_timeout_sec=30"]
+                 "-c", f"{key}.startup_timeout_sec=30",
+                 # Codex asks before every MCP tool call, and `codex exec` rejects what it cannot
+                 # ask; these servers are agent-hopper's own, given for this run only.
+                 "-c", f'{key}.default_tools_approval_mode="approve"']
         if server.env:
             pairs = ", ".join(f"{k} = {_toml_str(v)}" for k, v in server.env)
             args += ["-c", f"{key}.env={{ {pairs} }}"]

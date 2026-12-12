@@ -129,6 +129,7 @@ class InteractiveCommandTests(unittest.TestCase):
         instr = next(f for f in flags if f.startswith("developer_instructions="))
         self.assertEqual(tomllib.loads("v = " + instr.split("=", 1)[1])["v"], 'say "hi"\nthen work')
         self.assertIn("mcp_servers.agent_hopper.tool_timeout_sec=21600", flags)
+        self.assertIn('mcp_servers.agent_hopper.default_tools_approval_mode="approve"', flags)
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
 
     def test_qwen(self):
