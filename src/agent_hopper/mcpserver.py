@@ -17,6 +17,18 @@ Progress = Callable[[str], None]
 Handler = Callable[[dict[str, Any], Progress], tuple[bool, str]]
 
 
+# A resource reader gets the resources/read params and returns the text (JSON).
+Reader = Callable[[dict[str, Any]], str]
+
+
+@dataclass
+class Resource:
+    uri: str
+    name: str
+    reader: Reader
+    mime_type: str = "application/json"
+
+
 @dataclass
 class Tool:
     definition: dict[str, Any]  # name, description, inputSchema
@@ -33,12 +45,20 @@ def _version() -> str:
 
 
 def serve(tools: list[Tool], *, stdin: TextIO | None = None, stdout: TextIO | None = None,
-          server_name: str = "agent-hopper", refuse: str | None = None) -> None:
-    """Serve `tools` until stdin closes. `refuse`: list no tools and answer every
-    call with this message (used inside subtasks so delegation cannot nest)."""
+          server_name: str = "agent-hopper", refuse: str | None = None,
+          resources: list[Resource] | None = None) -> None:
+    """Serve `tools` (and `resources`) until stdin closes. `refuse`: list no
+    tools and answer every call with this message (used inside subtasks so
+    delegation cannot nest).
+
+    Tool calls run in their own threads, so the server keeps answering pings
+    and resource reads (Codex reads its status line every second) while a
+    long job runs."""
     stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
     lock = threading.Lock()
     by_name = {t.name: t for t in tools}
+    by_uri = {r.uri: r for r in resources or []}
+    calls: list[threading.Thread] = []
 
     def send(msg: dict[str, Any]) -> None:
         with lock:
@@ -64,7 +84,8 @@ def serve(tools: list[Tool], *, stdin: TextIO | None = None, stdout: TextIO | No
             continue
         if method == "initialize":
             requested = (msg.get("params") or {}).get("protocolVersion") or "2025-06-18"
-            reply(msg_id, {"protocolVersion": requested, "capabilities": {"tools": {}},
+            caps: dict[str, Any] = {"tools": {}, **({"resources": {}} if by_uri else {})}
+            reply(msg_id, {"protocolVersion": requested, "capabilities": caps,
                            "serverInfo": {"name": server_name, "version": _version()}})
         elif method == "ping":
             reply(msg_id, {})
@@ -89,10 +110,34 @@ def serve(tools: list[Tool], *, stdin: TextIO | None = None, stdout: TextIO | No
                 send({"method": "notifications/progress",
                       "params": {"progressToken": token, "progress": count[0], "message": text[:300]}})
 
+            def call(tool=tool, params=params, msg_id=msg_id, progress=progress) -> None:
+                try:
+                    ok, text = tool.handler(params.get("arguments") or {}, progress)
+                except Exception as exc:  # report, never crash the client's session
+                    ok, text = False, f"agent-hopper could not run {tool.name}: {exc}"
+                reply(msg_id, text_result(ok, text))
+
+            thread = threading.Thread(target=call, name=f"mcp-{tool.name}", daemon=True)
+            calls.append(thread)
+            thread.start()
+        elif method == "resources/list":
+            reply(msg_id, {"resources": [{"uri": r.uri, "name": r.name, "mimeType": r.mime_type}
+                                         for r in by_uri.values()]})
+        elif method == "resources/templates/list":
+            reply(msg_id, {"resourceTemplates": []})
+        elif method == "resources/read":
+            params = msg.get("params") or {}
+            res = by_uri.get(params.get("uri"))
+            if res is None:
+                reply(msg_id, error={"code": -32602, "message": f"unknown resource {params.get('uri')!r}"})
+                continue
             try:
-                ok, text = tool.handler(params.get("arguments") or {}, progress)
-            except Exception as exc:  # report, never crash the client's session
-                ok, text = False, f"agent-hopper could not run {tool.name}: {exc}"
-            reply(msg_id, text_result(ok, text))
+                text = res.reader(params)
+            except Exception as exc:  # noqa: BLE001
+                reply(msg_id, error={"code": -32603, "message": f"could not read {res.uri}: {exc}"})
+                continue
+            reply(msg_id, {"contents": [{"uri": res.uri, "mimeType": res.mime_type, "text": text}]})
         else:
             reply(msg_id, error={"code": -32601, "message": f"method not found: {method}"})
+    for thread in calls:  # stdin closed: let running calls send their results
+        thread.join()

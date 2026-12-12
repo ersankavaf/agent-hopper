@@ -55,6 +55,21 @@ class InteractiveCommand:
 
 
 @dataclass(frozen=True)
+class StatusLine:
+    """agent-hopper's live status for the receptionist's CLI, outside the chat.
+
+    command: a shell command that prints the status (for CLIs whose status
+    line runs a command, such as Claude Code). mcp_server / mcp_tool: the MCP
+    server and tool that provide it (for CLIs whose status line comes from an
+    MCP server, such as Codex)."""
+
+    command: str
+    mcp_server: str
+    mcp_tool: str
+    refresh_s: int = 2
+
+
+@dataclass(frozen=True)
 class Recommendation:
     model: str | None
     effort: str | None
@@ -108,12 +123,18 @@ class Provider(ABC):
     def can_run(self) -> bool:
         return type(self).run is not Provider.run
 
+    # How this CLI can show agent-hopper's live status in its own UI, without
+    # touching the conversation: "command" (a status line command), "mcp" (a
+    # status line served by an MCP server) or None (it cannot).
+    status_line: str | None = None
+
     def interactive_command(self, *, instructions: str, mcp_servers: list, model: str | None = None,
-                            effort: str | None = None) -> InteractiveCommand | None:
+                            effort: str | None = None, status: StatusLine | None = None) -> InteractiveCommand | None:
         """The command that opens this provider's interactive CLI with extra
         `instructions` (appended to its system prompt) and `mcp_servers`, for
-        the receptionist. None when the CLI cannot take both; agent-hopper then
-        uses its own chat instead."""
+        the receptionist, and, when the CLI supports it (see status_line), the
+        live `status`. None when the CLI cannot take instructions and servers;
+        agent-hopper then uses its own chat instead."""
         return None
 
     def list_models(self) -> list[ModelInfo] | None:

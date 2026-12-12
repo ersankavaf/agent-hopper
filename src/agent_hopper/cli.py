@@ -28,6 +28,7 @@ from . import handover as handover_mod
 from . import review as review_mod
 from . import router as router_mod
 from . import run as run_mod
+from .providers.base import StatusLine
 from .quota import QuotaReport
 
 
@@ -428,6 +429,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"agent-hopper {__version__}")
     parser.add_argument("--config", metavar="PATH", help="setup file (default: ./agent-hopper.toml, "
                                                            "then ~/.config/agent-hopper/config.toml)")
+    parser.add_argument("--no-status", action="store_true",
+                        help="plain `agent-hopper`: no live status line in the receptionist's CLI")
     sub = parser.add_subparsers(dest="command", metavar="{chat,run,init,config,quota,providers}")
 
     ch = sub.add_parser("chat", help="agent-hopper's own chat with the receptionist (plain `agent-hopper` "
@@ -474,7 +477,12 @@ def build_parser() -> argparse.ArgumentParser:
     mr = sub.add_parser("mcp-receptionist")  # started by the receptionist's CLI; hidden by the metavar
     mr.add_argument("--cwd", required=True)
     mr.add_argument("--max-access", choices=list(run_mod.ACCESS_LEVELS))
+    mr.add_argument("--statusline", action="store_true")
     mr.set_defaults(func=cmd_mcp_receptionist)
+
+    sl = sub.add_parser("statusline")  # run by the receptionist CLI's status line; hidden by the metavar
+    sl.add_argument("--cwd")
+    sl.set_defaults(func=cmd_statusline)
 
     m = sub.add_parser("mcp-delegate")  # started by the lead agent's CLI; hidden by the metavar above
     m.add_argument("--cwd", required=True)
@@ -523,9 +531,14 @@ def cmd_reception(args: argparse.Namespace) -> int:
     except registry.ProviderLoadError as exc:
         display.error(str(exc))
         return 2
-    server = reception.server_spec(cfg.path, workdir, getattr(args, "access", None))
+    kind = None if getattr(args, "no_status", False) else provider.status_line
+    server = reception.server_spec(cfg.path, workdir, getattr(args, "access", None), statusline=kind == "mcp")
+    status = None
+    if kind:
+        status = StatusLine(command=_statusline_command(cfg.path, workdir), mcp_server=server.name,
+                            mcp_tool=reception.STATUS_TOOL)
     command = provider.interactive_command(instructions=reception.instructions(cfg), mcp_servers=[server],
-                                           model=rec.primary.model, effort=rec.primary.effort)
+                                           model=rec.primary.model, effort=rec.primary.effort, status=status)
     if command is None or not provider.is_installed():
         why = "is not installed" if not provider.is_installed() else "cannot take instructions and tools"
         display.notice(f"{provider.display_name} {why}; using agent-hopper's own chat")
@@ -546,7 +559,39 @@ def cmd_mcp_receptionist(args: argparse.Namespace) -> int:
         print("agent-hopper mcp-receptionist: no config", file=sys.stderr)
         return 2
     opts = orchestrator.RunOptions(workdir=Path(args.cwd).resolve(), access=args.max_access)
-    reception.Reception(cfg, opts).serve()
+    reception.Reception(cfg, opts, statusline=args.statusline).serve()
+    return 0
+
+
+def _statusline_command(config_path: Path, workdir: Path) -> str:
+    """The shell command a CLI's status line runs: `agent-hopper statusline`
+    with this interpreter, so it works without installing too."""
+    import shlex
+    package_root = str(Path(__file__).resolve().parent.parent)
+    argv = [sys.executable, "-m", "agent_hopper", "--config", str(Path(config_path).resolve()),
+            "statusline", "--cwd", str(Path(workdir).resolve())]
+    return f"PYTHONPATH={shlex.quote(package_root)} " + " ".join(shlex.quote(a) for a in argv)
+
+
+def cmd_statusline(args: argparse.Namespace) -> int:
+    """Print the live status (team, quota, jobs) for a CLI's status line.
+    Reads the CLI's JSON from stdin when there is any (Claude Code passes its
+    own limits there)."""
+    from . import status as status_mod
+    cfg = _load_config(args)
+    if cfg is None:
+        print("agent-hopper: no config")
+        return 0
+    data = {}
+    if not sys.stdin.isatty():
+        try:
+            data = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            data = {}
+    live = {"claude": w} if (w := status_mod.live_claude(data)) else {}
+    workdir = Path(args.cwd or data.get("cwd") or ".").resolve()
+    built = status_mod.build(cfg, workdir, live=live)
+    print(status_mod.to_ansi(built, color=not os.environ.get("NO_COLOR")))
     return 0
 
 

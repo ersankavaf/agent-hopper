@@ -144,11 +144,14 @@ class ClaudeProvider(Provider):
         return JsonlAgentRun(self.name, build_run_command(request), parse_stream_line,
                              cwd=request.workdir, timeout=request.timeout, env=run_env(request))
 
-    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None):
+    status_line = "command"
+
+    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None):
         from .base import InteractiveCommand
         timeout = max((s.tool_timeout_s for s in mcp_servers), default=0)
         return InteractiveCommand(
-            interactive_argv(instructions=instructions, mcp_servers=mcp_servers, model=model, effort=effort),
+            interactive_argv(instructions=instructions, mcp_servers=mcp_servers, model=model, effort=effort,
+                             status=status),
             {"MCP_TOOL_TIMEOUT": str(timeout * 1000)} if timeout else {})
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
@@ -237,8 +240,12 @@ def mcp_config_json(servers) -> str:
                                       for s in servers}})
 
 
-def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None) -> list[str]:
+def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None,
+                     status=None) -> list[str]:
     args = ["claude"]
+    if status is not None:  # for this session only; the user's own settings files stay as they are
+        args += ["--settings", json.dumps({"statusLine": {"type": "command", "command": status.command,
+                                                          "refreshInterval": status.refresh_s}})]
     if model:
         args += ["--model", model]
     if effort:

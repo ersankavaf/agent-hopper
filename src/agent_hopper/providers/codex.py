@@ -116,8 +116,15 @@ def mcp_flags(servers) -> list[str]:
     return args
 
 
-def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None) -> list[str]:
+def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None,
+                     status=None) -> list[str]:
     args = ["codex"]
+    if status is not None:
+        # Codex's custom status line (experimental): the footer is drawn from an MCP
+        # server's resource. Both settings apply to this session only.
+        args += ["-c", "features.tui_extensions_statusline=true",
+                 "-c", f"tui.status_line_provider={{ server = {_toml_str(status.mcp_server)}, "
+                       f"tool = {_toml_str(status.mcp_tool)} }}"]
     if model:
         args += ["--model", model]
     if effort:
@@ -258,10 +265,12 @@ class CodexProvider(Provider):
         return JsonlAgentRun(self.name, build_run_command(request), parse_exec_line,
                              cwd=request.workdir, timeout=request.timeout)
 
-    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None):
+    status_line = "mcp"
+
+    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None):
         from .base import InteractiveCommand
         return InteractiveCommand(interactive_argv(instructions=instructions, mcp_servers=mcp_servers,
-                                                   model=model, effort=effort), {})
+                                                   model=model, effort=effort, status=status), {})
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():

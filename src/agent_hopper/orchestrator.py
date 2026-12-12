@@ -13,6 +13,7 @@ from typing import Callable
 from . import config as config_mod
 from . import delegate as delegate_mod
 from . import registry
+from . import status as status_mod
 from .config import AgentSpec, Config, RoleConfig
 from .providers.base import Provider
 from .review import ReviewedResult, ReviewedRunner
@@ -33,6 +34,7 @@ class RunOptions:
     handover: bool = True
     model: str | None = None  # overrides for the role's primary agent
     effort: str | None = None
+    track: bool = True  # put the job on .agent-hopper/jobs/ for the live status
 
 
 def load_providers(cfg: Config, warn: Notice) -> dict[str, Provider]:
@@ -64,6 +66,9 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
     """Run `task` with the role's chain. `prompt` is what the first agent gets
     (default: the task); `resume` continues the primary agent's session."""
     role = prepare_role(cfg, role_name, opts)
+    job = status_mod.JobBoard(opts.workdir).start(role_name, task) if opts.track else None
+    if job is not None:
+        on_event, on_notice = _tracked(job, on_event, on_notice)
     system, servers = opts.system, []
     lead_provider = providers.get(role.primary.provider)
     if role.name == "lead" and opts.delegate and delegate_mod.delegate_roles(cfg):
@@ -72,7 +77,8 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
                       "it will do every subtask itself")
         else:
             system = delegate_mod.lead_instructions(cfg) + (f"\n\n{opts.system}" if opts.system else "")
-            servers = [delegate_mod.server_spec(cfg.path, opts.workdir, opts.access)]
+            servers = [delegate_mod.server_spec(cfg.path, opts.workdir, opts.access,
+                                                parent_job=job.data["id"] if job else None)]
             on_notice("lead can delegate to: " + ", ".join(delegate_mod.delegate_roles(cfg)))
 
     access = config_mod.effective_access(role.access, opts.access)
@@ -84,7 +90,29 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
     runner = ReviewedRunner(role, cfg.handover, providers, workdir=opts.workdir, access=access,
                             timeout=opts.timeout, poll_interval=opts.poll_interval, system_prompt=system,
                             mcp_servers=servers, on_event=on_event, on_notice=on_notice)
-    return role, runner.run(task, prompt=prompt, resume=resume, review=opts.review)
+    try:
+        reviewed = runner.run(task, prompt=prompt, resume=resume, review=opts.review)
+    except BaseException:
+        if job is not None:
+            job.finish("stopped")
+        raise
+    if job is not None:
+        chain = reviewed.chain
+        job.finish("done" if chain.ok else ("quota" if chain.out_of_quota else "failed"))
+    return role, reviewed
+
+
+def _tracked(job: status_mod.Job, on_event: EventHook, on_notice: Notice) -> tuple[EventHook, Notice]:
+    """Wrap the hooks so the job's entry follows the agent and its last step."""
+    def event_hook(spec, event) -> None:
+        job.update(agent=spec.describe(), step=status_mod.step_text(event))
+        on_event(spec, event)
+
+    def notice_hook(text: str) -> None:
+        job.update(step=status_mod.notice_step(text))
+        on_notice(text)
+
+    return event_hook, notice_hook
 
 
 def agents_used(reviewed: ReviewedResult) -> list[str]:

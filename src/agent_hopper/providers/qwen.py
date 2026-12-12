@@ -209,7 +209,7 @@ class QwenProvider(Provider):
         return JsonlAgentRun(self.name, build_run_command(request), parse_stream_line,
                              cwd=request.workdir, timeout=request.timeout)
 
-    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None):
+    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None):
         from .base import InteractiveCommand
         return InteractiveCommand(interactive_argv(instructions=instructions, mcp_servers=mcp_servers,
                                                    model=model), {})

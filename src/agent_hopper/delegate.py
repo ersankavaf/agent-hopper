@@ -22,6 +22,7 @@ from typing import Any, Callable, TextIO
 
 from . import config as config_mod
 from . import mcpserver
+from . import status as status_mod
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
 
 # Set in the environment of every agent a subtask runs. A delegate server
@@ -68,7 +69,11 @@ def lead_instructions(cfg: config_mod.Config) -> str:
     return "\n".join(lines)
 
 
-def server_spec(config_path: Path, workdir: Path, max_access: str | None = None) -> McpServer:
+PARENT_JOB_ENV = "AGENT_HOPPER_PARENT_JOB"
+
+
+def server_spec(config_path: Path, workdir: Path, max_access: str | None = None,
+                parent_job: str | None = None) -> McpServer:
     """max_access: the run's --access, a ceiling for every subtask (None: roles use their own level)."""
     """How to launch this module as an MCP server for a lead agent's CLI."""
     package_root = str(Path(__file__).resolve().parent.parent)  # works without installing
@@ -79,7 +84,7 @@ def server_spec(config_path: Path, workdir: Path, max_access: str | None = None)
         args=("-m", "agent_hopper", "--config", str(Path(config_path).resolve()), "mcp-delegate",
               "--cwd", str(Path(workdir).resolve()),
               *(("--max-access", max_access) if max_access else ())),
-        env=(("PYTHONPATH", pythonpath),),
+        env=(("PYTHONPATH", pythonpath), *(((PARENT_JOB_ENV, parent_job),) if parent_job else ())),
         tools=(TOOL,),
     )
 
@@ -124,15 +129,18 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
         log_dir = workdir / LOG_DIR
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{role}.log"
+        job = status_mod.JobBoard(workdir).start(role, task, parent=os.environ.get(PARENT_JOB_ENV))
         with log_path.open("a", encoding="utf-8") as log:
             log.write(f"# {role} subtask\n\n{task}\n\n")
 
             def on_event(spec, event):
+                job.update(agent=spec.describe(), step=status_mod.step_text(event))
                 if event.kind in (TOOL_CALL, MESSAGE, ERROR):
                     log.write(f"[{spec.describe()}] {event.kind}: {event.text[:500]}\n")
                     log.flush()
 
             def on_notice(text):
+                job.update(step=status_mod.notice_step(text))
                 log.write(f"» {text}\n")
                 log.flush()
 
@@ -140,8 +148,13 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
             log.write(f"» {role} access: {access}\n")
             runner = ReviewedRunner(rc, cfg.handover, providers, workdir=workdir, access=access,
                                     on_event=on_event, on_notice=on_notice)
-            reviewed = runner.run(task)
+            try:
+                reviewed = runner.run(task)
+            except BaseException:
+                job.finish("stopped")
+                raise
         chain = reviewed.chain
+        job.finish("done" if chain.ok else ("quota" if chain.out_of_quota else "failed"))
         used = list(dict.fromkeys(a.agent.describe() for c in reviewed.chains for a in c.attempts if a.result))
         head = (f"{role} subtask {'finished' if chain.ok else 'FAILED'}"
                 f" (agent: {', '.join(used) or 'none'}; log: {log_path})")

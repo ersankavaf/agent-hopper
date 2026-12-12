@@ -95,7 +95,7 @@ Kullanıcı ──▶ Resepsiyonist ──▶ Lead / Orta / Basit
 `reception.py`. Kendi terminal arayüzümüzü yazmak yerine resepsiyonistin sağlayıcısının
 etkileşimli CLI'ı açılır (`os.execvp`, terminal tamamen ona geçer):
 
-- `Provider.interactive_command(instructions, mcp_servers, model, effort)` isteğe bağlı
+- `Provider.interactive_command(instructions, mcp_servers, model, effort, status)` isteğe bağlı
   sözleşme metodu. Claude: `--append-system-prompt`, `--mcp-config`, `--allowedTools`
   (bizim araçlar), `--disallowedTools Edit Write NotebookEdit Bash`. Codex:
   `-c developer_instructions=...`, `-c mcp_servers.*`, `--sandbox read-only`. Qwen:
@@ -449,3 +449,34 @@ stream-json'daki haiku çağrısı sadece `--allow-spend` ile yedek.
 İncelenmeye değer: omnitrix, agent-fleet, orchestrator-mcp, subagents-mcp,
 skill-codex, ComposioHQ agent-orchestrator. Kota-tetiklemeli otomatik devir,
 bunlarda gördüğümüz kadarıyla yok; ayırt edici özellik olabilir.
+
+
+## Canlı durum (status line)
+
+Resepsiyonistin CLI'ında, sohbete hiçbir şey eklemeyen bir durum satırı gösterilir
+(`status.py`):
+
+- **Ekip:** config'ten okunur.
+- **Kota:** `~/.cache/agent-hopper/quota.json` önbelleğinden okunur. Resepsiyonist MCP
+  sunucusu bu önbelleği arka planda 3 dakikada bir tazeler. CLI'ın kendi verdiği canlı
+  limitler önbelleğin önüne geçer: Claude Code'da status line'a gelen `rate_limits`,
+  Codex'te status line durumundaki `account.rate_limits`.
+- **İşler:** Her `run_role` çağrısı ve her delege alt işi `.agent-hopper/jobs/<id>.json`
+  dosyasına durumunu yazar: rol, agent ve son adım. Yazma saniyede en çok iki kez yapılır;
+  atlanan son güncelleme bir zamanlayıcıyla sonradan yazılır.
+  - Alt işler, lead'in iş kimliğini MCP sunucusunun ortamındaki `AGENT_HOPPER_PARENT_JOB`
+    değişkeninden alır ve bu sayede lead'in altında gösterilir.
+  - Süreci ölmüş bir "running" iş, "stopped" olarak gösterilir.
+
+Çizim iki biçimdedir:
+
+- **Claude Code:** `--settings` ile oturuma özel bir `statusLine` komutu
+  (`agent-hopper statusline`, `refreshInterval` 2 saniye). Çıktı ANSI renkli satırlardır.
+- **Codex:** Deneysel `tui_extensions_statusline` özelliği ve
+  `tui.status_line_provider = {server, tool}` ayarı, ikisi de `-c` ile verilir.
+  - Resepsiyonist sunucusu `statusline` aracını
+    (`_meta["openai/ui"].entrypoints` ile) ve `ui://agent-hopper/status` kaynağını sunar.
+  - Codex bu kaynağı saniyede bir `resources/read` ile okur.
+
+MCP sunucusu araç çağrılarını ayrı thread'lerde çalıştırır. Böylece saatler süren bir
+`dispatch` sırasında da ping'lere ve kaynak okumalarına cevap verir.

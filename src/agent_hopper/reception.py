@@ -76,14 +76,21 @@ def instructions(cfg: Config) -> str:
     return "\n".join(lines)
 
 
-def server_spec(config_path: Path, workdir: Path, max_access: str | None = None) -> McpServer:
+STATUS_TOOL = "statusline"
+STATUS_URI = "ui://agent-hopper/status"
+
+
+def server_spec(config_path: Path, workdir: Path, max_access: str | None = None,
+                statusline: bool = False) -> McpServer:
+    """statusline: also serve the live status as an MCP status line (for Codex)."""
     package_root = str(Path(__file__).resolve().parent.parent)  # works without installing
     pythonpath = os.pathsep.join(p for p in (package_root, os.environ.get("PYTHONPATH")) if p)
     return McpServer(
         name=SERVER_NAME,
         command=sys.executable,
         args=("-m", "agent_hopper", "--config", str(Path(config_path).resolve()), "mcp-receptionist",
-              "--cwd", str(Path(workdir).resolve()), *(("--max-access", max_access) if max_access else ())),
+              "--cwd", str(Path(workdir).resolve()), *(("--max-access", max_access) if max_access else ()),
+              *(("--statusline",) if statusline else ())),
         env=(("PYTHONPATH", pythonpath),),
         tools=TOOLS,
         tool_timeout_s=6 * 3600,  # a lead job with delegation and review can take hours
@@ -120,8 +127,8 @@ def tool_definitions(cfg: Config) -> dict[str, dict[str, Any]]:
 class Reception:
     """State of one receptionist session (the MCP server process)."""
 
-    def __init__(self, cfg: Config, opts: orchestrator.RunOptions) -> None:
-        self.cfg, self.opts = cfg, opts
+    def __init__(self, cfg: Config, opts: orchestrator.RunOptions, statusline: bool = False) -> None:
+        self.cfg, self.opts, self.statusline = cfg, opts, statusline
         self.providers = orchestrator.load_providers(cfg, lambda w: None)
         self.role_sessions: dict[str, str] = {}
 
@@ -194,7 +201,32 @@ class Reception:
                     lines.append(f"| {rep.provider if i == 0 else ''} | {w.label} | {dot} {w.used:.0%}{blocked} | {resets} |")
         return True, "\n".join(lines) if reports else "no providers"
 
-    def serve(self, **kwargs) -> None:
+    def status_tree(self, params: dict[str, Any]) -> str:
+        """The Codex status line: the live status as a UI tree (JSON)."""
+        from . import status as status_mod
+        snapshot = (params.get("_meta") or {}).get("com.openai/codex-statusline-state") or {}
+        live = {"codex": w} if (w := status_mod.live_codex(snapshot)) else {}
+        built = status_mod.build(self.cfg, self.opts.workdir, live=live)
+        return json.dumps(status_mod.to_codex_tree(built), ensure_ascii=False)
+
+    def serve(self, *, refresh_quota: bool = True, **kwargs) -> None:
+        from . import status as status_mod
+        if refresh_quota:  # keeps the status line's quota fresh for the whole session
+            status_mod.refresh_quota_forever(self.providers)
         defs = tool_definitions(self.cfg)
-        mcpserver.serve([mcpserver.Tool(defs["dispatch"], self.dispatch), mcpserver.Tool(defs["quota"], self.quota)],
-                        server_name="agent-hopper-reception", **kwargs)
+        tools = [mcpserver.Tool(defs["dispatch"], self.dispatch), mcpserver.Tool(defs["quota"], self.quota)]
+        resources = []
+        if self.statusline:
+            tools.append(mcpserver.Tool(STATUS_TOOL_DEF, lambda args, progress: (True, f"status: {STATUS_URI}")))
+            resources.append(mcpserver.Resource(STATUS_URI, "status", lambda params: self.status_tree(params)))
+        mcpserver.serve(tools, server_name="agent-hopper-reception", resources=resources, **kwargs)
+
+
+# Codex finds a status line provider through a tool that names its resource.
+STATUS_TOOL_DEF = {
+    "name": STATUS_TOOL,
+    "title": "agent-hopper",
+    "description": "Internal: draws agent-hopper's team, quota and jobs in the Codex footer. Never call it.",
+    "inputSchema": {"type": "object", "properties": {}},
+    "_meta": {"openai/ui": {"entrypoints": [{"type": "statusline", "resourceUri": STATUS_URI}]}},
+}

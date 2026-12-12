@@ -143,6 +143,21 @@ yüklenmiş olarak başlatan komutu (`InteractiveCommand(argv, env)`) döndürü
 birden alamıyorsa `None` döner (varsayılan) ve agent-hopper kendi sohbetini açar.
 Resepsiyonist dosya değiştirmemeli: CLI'ın izin/sandbox ayarlarıyla kısıtla.
 
+### Canlı durum satırı: `status_line` ve `status`
+
+CLI kendi arayüzünde, sohbete girmeyen bir durum satırı gösterebiliyorsa, plugin bunu
+`status_line` sınıf özelliğiyle bildirir:
+
+- `"command"`: CLI, bir shell komutunun çıktısını status line olarak gösteriyor (Claude Code).
+  `status.command` bu komuttur (`agent-hopper statusline ...`).
+- `"mcp"`: CLI, satırı bir MCP sunucusundan okuyor (Codex). `status.mcp_server` ve
+  `status.mcp_tool`, resepsiyonist sunucusunun adı ve onun `statusline` aracıdır. Sunucu
+  satırı `ui://agent-hopper/status` kaynağı olarak verir.
+- `None` (varsayılan): CLI bunu desteklemiyor.
+
+`interactive_command(..., status=StatusLine(...))`, `status` verildiğinde ayarı sadece o
+oturum için ekler; kullanıcının ayar dosyalarını değiştirmez.
+
 ## Yol haritası: sözleşmeye eklenecekler
 
 | Metot | Ne için |

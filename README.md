@@ -91,6 +91,30 @@ codex     5h          100%  ##########  12:01 (in 3h 42m)         BLOCKED
 Kota okuma ücretsizdir (model çağrılmaz). `--allow-spend`, ücretsiz yöntem
 çalışmazsa küçük bir model çağrısına izin verir.
 
+## Canlı durum satırı
+
+`agent-hopper` resepsiyonisti Claude Code ya da Codex içinde açtığında, o CLI'ın kendi alt satırında agent-hopper'ın durumu görünür. Bu satır sohbete hiçbir şey eklemez:
+
+```
+🐇 agent-hopper  💁 haiku  🧠 gpt-6.3-astra  👷 opus  ⚡ haiku
+📊  claude 5h 39% wk 56%  codex 5h 13% wk 18%  agy wk 19%
+⏳ 🧠 lead · codex gpt-6.3-astra (high) · 3m12s · 🤝 delegate → simple: Make clip.mp4…
+   ↳ ⏳ ⚡ simple · claude haiku (low) · 40s · 💻 Bash ffmpeg -i test.mp4 -t 1 clip.mp4
+```
+
+- **Birinci satır:** ekip.
+- **İkinci satır:** ekibin kullandığı bütün sağlayıcıların kotası. Yeşil, sarı ya da kırmızı görünür; devir eşiğine gelince kırmızı olur.
+- **Sonraki satırlar:** çalışan iş, lead'in delege ettiği alt işler ve her birinin son adımı. İş yoksa son biten iş gösterilir.
+
+Nasıl çalıştığı:
+
+- **Claude Code:** Satır, `--settings` ile sadece bu oturum için verilen bir `statusLine` komutudur ve 2 saniyede bir yenilenir. Ayar dosyaların değişmez.
+- **Codex:** Satır, Codex'in deneysel "custom status line" özelliğiyle çizilir. Bu özellik de sadece bu oturum için açılır ve footer'ı resepsiyonistin MCP sunucusu doldurur.
+- **Kota:** Kota bilgisi `~/.cache/agent-hopper/quota.json` önbelleğinden okunur; MCP sunucusu bu önbelleği 3 dakikada bir tazeler. Claude ve Codex'in kendi limitleri ise CLI'ın verdiği canlı bilgiden gelir.
+- **İşler:** İşler `.agent-hopper/jobs/` klasörüne yazılır.
+
+Durum satırını kapatmak için: `agent-hopper --no-status`. Qwen Code'da oturuma özel ayar verilemediği için bu satır yoktur.
+
 ## Görünüm
 
 Terminalde renkli yazı, ikon ve tablo kullanılır; çıktı bir dosyaya ya da pipe'a gidiyorsa renk kapanır.
