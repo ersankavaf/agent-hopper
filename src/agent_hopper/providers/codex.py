@@ -20,7 +20,7 @@ from typing import Any, Callable
 from .. import __version__
 from ..proc import JsonRpcError, JsonRpcStdioClient
 from ..quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow, clamp_fraction, from_epoch
-from .base import Provider
+from .base import AgentCheck, ModelInfo, Provider, Recommendation
 
 _KNOWN_WINDOWS = {300: (FIVE_HOUR, "5h"), 10080: (WEEKLY, "weekly")}
 
@@ -60,6 +60,34 @@ def is_usage_limit_error(event: dict[str, Any]) -> bool:
     return event.get("type") == "error" and "usage limit" in str(event.get("message", "")).lower()
 
 
+def parse_models(data: dict[str, Any], *, include_hidden: bool = False) -> list[ModelInfo]:
+    """Parse `codex debug models` JSON, best (lowest priority number) first."""
+    raw = [m for m in data.get("models", []) if include_hidden or m.get("visibility") == "list"]
+    raw.sort(key=lambda m: m.get("priority", 1_000))
+    models = []
+    for m in raw:
+        levels = tuple(lv.get("effort") if isinstance(lv, dict) else lv
+                       for lv in m.get("supported_reasoning_levels") or [])
+        models.append(ModelInfo(id=m["slug"], display_name=m.get("display_name") or m["slug"],
+                                description=m.get("description") or "", efforts=tuple(l for l in levels if l),
+                                default_effort=m.get("default_reasoning_level")))
+    return models
+
+
+def _recommend(models: list[ModelInfo], tier: str) -> Recommendation | None:
+    if not models:
+        return None
+    # Codex names model families; pick the newest of the family that fits the tier.
+    family = {"lead": None, "mid": "sol", "simple": "luna", "receptionist": "luna"}.get(tier)
+    effort = {"lead": "high", "mid": "medium", "simple": "low", "receptionist": "low"}.get(tier)
+    if tier not in ("lead", "mid", "simple", "receptionist"):
+        return None
+    pick = models[0] if family is None else next((m for m in models if family in m.id), models[0])
+    if effort not in pick.efforts and pick.efforts:
+        effort = pick.default_effort
+    return Recommendation(pick.id, effort)
+
+
 def _codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
@@ -74,6 +102,41 @@ class CodexProvider(Provider):
         super().__init__(runner)
         self._rpc_factory = rpc_factory or (lambda: JsonRpcStdioClient(["codex", "app-server"]))
         self._codex_home = codex_home
+        self._models: list[ModelInfo] | None = None
+        self._all_models: list[ModelInfo] | None = None
+
+    def _load_models(self) -> None:
+        if self._models is not None:
+            return
+        self._models, self._all_models = [], []
+        if not self.is_installed():
+            return
+        res = self.runner(["codex", "debug", "models"], timeout=30)
+        try:
+            data = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            return
+        self._models = parse_models(data)
+        self._all_models = parse_models(data, include_hidden=True)
+
+    def list_models(self) -> list[ModelInfo] | None:
+        self._load_models()
+        return self._models or None
+
+    def recommend(self, tier: str) -> Recommendation | None:
+        return _recommend(self.list_models() or [], tier)
+
+    def check_agent(self, model, effort):
+        self._load_models()
+        visible = {m.id for m in self._models or []}
+        hidden = next((m for m in self._all_models or [] if m.id == model), None)
+        if model and model not in visible and hidden:
+            # A real model that is just not shown in Codex's picker: accept it.
+            if effort and hidden.efforts and effort not in hidden.efforts:
+                return [AgentCheck("error", f"effort '{effort}' is not supported by {model} "
+                                            f"(choose: {', '.join(hidden.efforts)})")]
+            return []
+        return super().check_agent(model, effort)
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():

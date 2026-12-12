@@ -16,12 +16,37 @@ from __future__ import annotations
 
 import shutil
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import ClassVar
 
 from ..proc import Runner, default_runner
 from ..quota import QuotaReport
 
 API_VERSION = 1
+
+#: Role names a provider may be asked to recommend a model for.
+TIERS = ("receptionist", "lead", "mid", "simple")
+
+
+@dataclass(frozen=True)
+class ModelInfo:
+    id: str  # what goes into the config and onto the CLI's --model flag
+    display_name: str = ""
+    description: str = ""
+    efforts: tuple[str, ...] = ()  # effort levels this model accepts; () = unknown
+    default_effort: str | None = None
+
+
+@dataclass(frozen=True)
+class AgentCheck:
+    level: str  # "error" or "warning"
+    message: str
+
+
+@dataclass(frozen=True)
+class Recommendation:
+    model: str | None
+    effort: str | None
 
 
 class Provider(ABC):
@@ -53,3 +78,35 @@ class Provider(ABC):
         small amount of quota (e.g. a one-word model call) if no free method
         works. Free methods must always be tried first.
         """
+
+    # ---- optional, added in API v1 with safe defaults ----------------------
+
+    def list_models(self) -> list[ModelInfo] | None:
+        """Models the user can pick, best first. None when unknown; then any
+        model name is accepted and passed to the CLI as-is."""
+        return None
+
+    def recommend(self, tier: str) -> Recommendation | None:
+        """A sensible default model/effort for a role ("lead", "mid", ...).
+        Used by `agent-hopper init`. None means "use the CLI's default"."""
+        return None
+
+    def check_agent(self, model: str | None, effort: str | None) -> list[AgentCheck]:
+        """Validate a model/effort pair. The default implementation uses
+        `list_models()`: unknown models are warnings (lists go stale, the CLI
+        has the final word), unsupported efforts are errors."""
+        models = self.list_models()
+        if not models:
+            return []
+        checks: list[AgentCheck] = []
+        by_id = {m.id: m for m in models}
+        info = by_id.get(model) if model else None
+        if model and info is None:
+            checks.append(AgentCheck("warning", f"model '{model}' is not in {self.name}'s model list "
+                                                f"(known: {', '.join(by_id)})"))
+        if effort:
+            efforts = info.efforts if info else tuple(dict.fromkeys(e for m in models for e in m.efforts))
+            if efforts and effort not in efforts:
+                checks.append(AgentCheck("error", f"effort '{effort}' is not supported"
+                                                  f"{' by ' + model if info else ''} (choose: {', '.join(efforts)})"))
+        return checks

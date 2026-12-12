@@ -19,7 +19,23 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow, clamp_fraction, from_epoch
-from .base import Provider
+from .base import AgentCheck, ModelInfo, Provider, Recommendation
+
+# From `claude --help`: --effort <low, medium, high, xhigh, max>; --model takes
+# an alias for the latest model of a family, or a full model name.
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODELS = [
+    ModelInfo("fable", "Fable (latest)", "alias for the latest Fable model", EFFORTS),
+    ModelInfo("opus", "Opus (latest)", "alias for the latest Opus model", EFFORTS),
+    ModelInfo("sonnet", "Sonnet (latest)", "alias for the latest Sonnet model", EFFORTS),
+    ModelInfo("haiku", "Haiku (latest)", "alias for the latest Haiku model; fast and cheap", EFFORTS),
+]
+_RECOMMENDED = {
+    "receptionist": Recommendation("haiku", "low"),
+    "lead": Recommendation("opus", "high"),
+    "mid": Recommendation("sonnet", "medium"),
+    "simple": Recommendation("haiku", "low"),
+}
 
 _MONTHS = {m: i for i, m in enumerate(
     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], start=1)}
@@ -109,6 +125,17 @@ class ClaudeProvider(Provider):
     name = "claude"
     display_name = "Claude Code"
     executable = "claude"
+
+    def list_models(self) -> list[ModelInfo]:
+        return list(MODELS)
+
+    def recommend(self, tier: str) -> Recommendation | None:
+        return _RECOMMENDED.get(tier)
+
+    def check_agent(self, model: str | None, effort: str | None) -> list[AgentCheck]:
+        if model and model.startswith("claude-"):  # full model name, e.g. claude-opus-5-5
+            model = None  # accept as-is; still check the effort
+        return super().check_agent(model, effort)
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():

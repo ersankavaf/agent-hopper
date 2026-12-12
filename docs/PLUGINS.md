@@ -62,11 +62,24 @@ eski plugin'ler çalışmaya devam eder. Kıran bir değişiklikte `API_VERSION`
 artar; daha yeni bir sürüm isteyen plugin net bir hata mesajıyla atlanır.
 Bozuk bir plugin uyarı verip atlanır, diğerlerini durdurmaz.
 
+## İsteğe bağlı metotlar (kurulum sihirbazı ve doğrulama için)
+
+Hepsinin güvenli bir varsayılanı var; yazmazsan plugin yine çalışır, sadece
+sihirbaz model önermez ve her model adı kabul edilir.
+
+| Metot | Ne için | Varsayılan |
+|---|---|---|
+| `list_models()` | Seçilebilecek modeller (`ModelInfo`: id, açıklama, effort seviyeleri), en iyi önce | `None`: bilinmiyor |
+| `recommend(tier)` | Bir rol için önerilen model/effort (`"lead"`, `"mid"`, `"simple"`, `"receptionist"`) | `None`: CLI varsayılanı |
+| `check_agent(model, effort)` | Config'teki model/effort çiftini doğrular | `list_models()`'a göre: bilinmeyen model uyarı, desteklenmeyen effort hata |
+
+Model listesi CLI'dan canlı okunabiliyorsa oradan oku (Codex `codex debug models`
+ile yapıyor); okunamıyorsa statik liste ver (Claude bunu yapıyor).
+
 ## Yol haritası: sözleşmeye eklenecekler
 
 | Metot | Ne için |
 |---|---|
-| `models()` | Seçilebilecek modeller ve effort seviyeleri (kurulum ekranı için) |
 | `run(task, model, effort, workdir)` | Bir agent'ı headless çalıştırmak, olay akışı döndürmek |
 | `quota_from_event(event)` | Çalışırken akan olaylardan kotayı ücretsiz güncellemek |
 | `resume(handoff)` | Devir paketinden işe devam etmek |
