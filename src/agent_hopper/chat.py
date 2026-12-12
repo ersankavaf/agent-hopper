@@ -23,6 +23,7 @@ from . import display, orchestrator
 from .config import Config
 from .handover import HandoverRunner
 from .providers.base import Provider
+from .sessions import SessionStore
 
 WORK_ROLES = ("lead", "mid", "simple")
 HISTORY_LIMIT = 8  # jobs and replies kept in the receptionist's prompt
@@ -122,6 +123,27 @@ class Chat:
         self.out, self.err = out or sys.stdout, err or sys.stderr
         self.state = ChatState(access=opts.access)
         self.roles = [r for r in WORK_ROLES if r in cfg.roles]
+        self.store = SessionStore(opts.workdir)
+
+    # ------------------------------------------------------------- sessions
+
+    SAVED = ("history", "receptionist_session", "role_sessions", "last_role")
+
+    def save(self) -> None:
+        """Remember the conversation, so `agent-hopper chat -c` continues it."""
+        try:
+            self.store.set_chat({k: getattr(self.state, k) for k in self.SAVED})
+        except OSError:
+            pass
+
+    def restore(self) -> bool:
+        saved = self.store.chat()
+        if not saved:
+            return False
+        for key in self.SAVED:
+            if key in saved:
+                setattr(self.state, key, saved[key])
+        return True
 
     # ---------------------------------------------------------------- output
 
@@ -175,6 +197,8 @@ class Chat:
                     return 0
             except KeyboardInterrupt:
                 self._notice("stopped")
+            finally:
+                self.save()
 
     def _prompt(self) -> str:
         role = self.state.forced_role
@@ -324,6 +348,10 @@ class Chat:
                                                    on_event=self._event, on_notice=self._notice, resume=resume)
         except KeyboardInterrupt:
             self._notice(f"stopped {role_name}")
+            primary = self.cfg.roles[role_name].primary
+            cut = self.store.resume_for("roles", role_name, primary.provider)  # recorded mid-run
+            if cut:
+                self.state.role_sessions[role_name] = cut
             self._remember(f"user: {user}\njob → {role_name}: stopped by the user\ntask: {task[:400]}")
             return
         if not self._printed_message and reviewed.final_text.strip():
@@ -343,7 +371,7 @@ class Chat:
         self._remember(f"user: {user}\njob → {role_name} ({line})\ntask: {task[:400]}\nresult: {result}")
 
 
-def run_chat(cfg: Config, opts: orchestrator.RunOptions) -> int:
+def run_chat(cfg: Config, opts: orchestrator.RunOptions, continue_: bool = False) -> int:
     try:
         import readline  # noqa: F401  (line editing and history for input())
         history = Path.home() / ".config" / "agent-hopper" / "history"
@@ -357,4 +385,10 @@ def run_chat(cfg: Config, opts: orchestrator.RunOptions) -> int:
     except ImportError:
         pass
     providers = orchestrator.load_providers(cfg, display.warning)
-    return Chat(cfg, providers, opts).loop()
+    chat = Chat(cfg, providers, opts)
+    if continue_:
+        if chat.restore():
+            display.notice(f"continuing the last chat ({len(chat.state.history)} earlier exchange(s))")
+        else:
+            display.notice("no earlier chat here; starting a new one")
+    return chat.loop()

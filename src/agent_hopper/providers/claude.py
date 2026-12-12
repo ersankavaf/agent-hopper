@@ -145,13 +145,15 @@ class ClaudeProvider(Provider):
                              cwd=request.workdir, timeout=request.timeout, env=run_env(request))
 
     status_line = "command"
+    can_resume_interactive = True
 
-    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None):
+    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None,
+                            resume=None, session_id=None):
         from .base import InteractiveCommand
         timeout = max((s.tool_timeout_s for s in mcp_servers), default=0)
         return InteractiveCommand(
             interactive_argv(instructions=instructions, mcp_servers=mcp_servers, model=model, effort=effort,
-                             status=status),
+                             status=status, resume=resume, session_id=session_id),
             {"MCP_TOOL_TIMEOUT": str(timeout * 1000)} if timeout else {})
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
@@ -241,8 +243,12 @@ def mcp_config_json(servers) -> str:
 
 
 def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None,
-                     status=None) -> list[str]:
+                     status=None, resume: str | None = None, session_id: str | None = None) -> list[str]:
     args = ["claude"]
+    if resume:
+        args += ["--resume", resume]
+    elif session_id:
+        args += ["--session-id", session_id]
     if status is not None:  # for this session only; the user's own settings files stay as they are
         args += ["--settings", json.dumps({"statusLine": {"type": "command", "command": status.command,
                                                           "refreshInterval": status.refresh_s}})]

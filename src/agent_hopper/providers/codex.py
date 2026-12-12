@@ -117,8 +117,8 @@ def mcp_flags(servers) -> list[str]:
 
 
 def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None,
-                     status=None) -> list[str]:
-    args = ["codex"]
+                     status=None, resume: str | None = None) -> list[str]:
+    args = ["codex", "resume"] if resume else ["codex"]
     if status is not None:
         # Codex's custom status line (experimental): the footer is drawn from an MCP
         # server's resource. Both settings apply to this session only.
@@ -131,7 +131,10 @@ def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effor
         args += ["-c", f'model_reasoning_effort="{effort}"']
     args += ["-c", f"developer_instructions={_toml_str(instructions)}", *mcp_flags(mcp_servers)]
     # The receptionist talks and dispatches; its sandbox keeps it from changing the project.
-    return args + ["--sandbox", "read-only"]
+    args += ["--sandbox", "read-only"]
+    if resume:  # `codex resume [OPTIONS] <id>`; "--last" picks this folder's latest
+        args += ["--last"] if resume == "last" else [resume]
+    return args
 
 
 def build_run_command(req: RunRequest) -> list[str]:
@@ -266,11 +269,13 @@ class CodexProvider(Provider):
                              cwd=request.workdir, timeout=request.timeout)
 
     status_line = "mcp"
+    can_resume_interactive = True
 
-    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None):
+    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None,
+                            resume=None, session_id=None):
         from .base import InteractiveCommand
         return InteractiveCommand(interactive_argv(instructions=instructions, mcp_servers=mcp_servers,
-                                                   model=model, effort=effort, status=status), {})
+                                                   model=model, effort=effort, status=status, resume=resume), {})
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():

@@ -480,3 +480,38 @@ Resepsiyonistin CLI'ında, sohbete hiçbir şey eklemeyen bir durum satırı gö
 
 MCP sunucusu araç çağrılarını ayrı thread'lerde çalıştırır. Böylece saatler süren bir
 `dispatch` sırasında da ping'lere ve kaynak okumalarına cevap verir.
+
+
+## Kaldığın yerden devam (`agent-hopper -c`)
+
+`sessions.py` içindeki `SessionStore`, projede `.agent-hopper/session.json` dosyasını tutar. Dosyaya
+birden fazla süreç yazdığı için her değişiklik bir dosya kilidi (`flock`) altında yapılır.
+
+- `receptionist`: CLI'ın kendi konuşması.
+  - Claude'da yeni oturuma `--session-id` ile kimliği agent-hopper verir. Status line'a gelen
+    `session_id` de kaydedilir, böylece `/clear` sonrası yeni oturum takip edilir. `-c` ile
+    `--resume <id>` kullanılır.
+  - Codex'te kimlik, status line durumundaki `thread.id` alanından gelir. `-c` ile
+    `codex resume [flags] <id>` kullanılır; kimlik yoksa `--last`.
+- `roles.<rol>`: Her rolün birincil agent'ının oturumu. Agent oturumu bildirdiği anda yazılır,
+  iş bitince de `last_session` ile güncellenir. Kapanış sırasında bu güncelleme yapılmaz,
+  böylece yarıda kalan oturum korunur.
+- `subtasks.<rol>`: Lead'in delege ettiği rollerin oturumları. Delegate aracında `continue` var.
+- `chat`: Yerleşik sohbetin durumu (`chat -c`).
+
+Kapanış:
+
+- `run.shut_down()` çalışan bütün `JsonlAgentRun` süreçlerini durdurur ve yenilerinin
+  başlamasını engeller.
+- MCP sunucuları bunu stdin kapanınca ya da SIGTERM/SIGHUP gelince (`finally` içinde) çağırır.
+  Lead'in CLI'ı durunca onun delegate sunucusu da aynı şekilde kapanır, yani durdurma alt
+  işlere kadar iner.
+- Bu sırada biten işler `interrupted` olarak işaretlenir. Süreci ölmüş bir `running` iş
+  `stopped` sayılır.
+
+Devam:
+
+- `-c` ile açılışta resepsiyonistin talimatına yarıda kalan işler eklenir (`resume_notes`).
+- Model `continue` ayarlamayı unutsa bile, bir rolün son işi yarıda kesildiyse ve aynı ya da
+  çok benzer görev (benzerlik ≥ 0.8) tekrar gönderilirse, o oturum `RESUME_NOTE` ile sürdürülür
+  (`cut_off_session`). Bu, alt işler için de geçerlidir.

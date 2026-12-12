@@ -172,14 +172,28 @@ class JsonlAgentRun:
                 self._on_finish()
 
     def _stream(self, res: RunResult, start: float) -> Iterator[AgentEvent]:
+        with _ACTIVE_LOCK:
+            if SHUTDOWN.is_set():  # agent-hopper is closing: start nothing new
+                res.error = INTERRUPTED
+                yield AgentEvent(ERROR, res.error)
+                return
+            try:
+                self._proc = self._popen(self.args, cwd=str(self.cwd), env=self.env, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+            except FileNotFoundError:
+                res.error = f"{self.args[0]}: command not found"
+                yield AgentEvent(ERROR, res.error)
+                return
+            _ACTIVE.add(self)
         try:
-            self._proc = self._popen(self.args, cwd=str(self.cwd), env=self.env, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
-        except FileNotFoundError:
-            res.error = f"{self.args[0]}: command not found"
-            yield AgentEvent(ERROR, res.error)
-            return
+            yield from self._read(res, start)
+        finally:
+            with _ACTIVE_LOCK:
+                _ACTIVE.discard(self)
+            if SHUTDOWN.is_set() and not res.ok:
+                res.error = INTERRUPTED
 
+    def _read(self, res: RunResult, start: float) -> Iterator[AgentEvent]:
         lines: queue.Queue[str | None] = queue.Queue()
         stderr_tail: deque[str] = deque(maxlen=20)
         threading.Thread(target=_pump, args=(self._proc.stdout, lines.put, lambda: lines.put(None)),
@@ -228,6 +242,25 @@ class JsonlAgentRun:
         if res.error is None and not res.ok:
             tail = " ".join(s.strip() for s in stderr_tail).strip()
             res.error = (tail[-500:] if tail else None) or f"{self.args[0]} exited with code {res.exit_code}"
+
+
+# Every agent process agent-hopper is running, so that closing agent-hopper can
+# stop them all (and their sessions can be resumed later) instead of leaving
+# them running unseen.
+SHUTDOWN = threading.Event()
+INTERRUPTED = "interrupted: agent-hopper was closed"
+_ACTIVE: set[JsonlAgentRun] = set()
+_ACTIVE_LOCK = threading.Lock()
+
+
+def shut_down() -> None:
+    """Stop every running agent and refuse new ones. Their sessions stay on
+    disk, so the work can be resumed."""
+    SHUTDOWN.set()
+    with _ACTIVE_LOCK:
+        runs = list(_ACTIVE)
+    for run in runs:
+        run.cancel()
 
 
 def _pump(stream: Any, on_line: Callable[[str], None], on_eof: Callable[[], None] | None) -> None:

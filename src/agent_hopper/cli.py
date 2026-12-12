@@ -29,6 +29,7 @@ from . import review as review_mod
 from . import router as router_mod
 from . import run as run_mod
 from .providers.base import StatusLine
+from .sessions import SessionStore
 from .quota import QuotaReport
 
 
@@ -419,6 +420,7 @@ def cmd_mcp_delegate(args: argparse.Namespace) -> int:
     workdir = Path(args.cwd).resolve()
     nested = bool(os.environ.get(delegate_mod.SUBTASK_ENV))
     os.environ[delegate_mod.SUBTASK_ENV] = "1"  # inherited by every agent a subtask starts
+    _exit_on_signals()
     delegate_mod.serve(cfg, delegate_mod.make_subtask_runner(cfg, workdir, args.max_access), nested=nested)
     return 0
 
@@ -429,6 +431,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"agent-hopper {__version__}")
     parser.add_argument("--config", metavar="PATH", help="setup file (default: ./agent-hopper.toml, "
                                                            "then ~/.config/agent-hopper/config.toml)")
+    parser.add_argument("-c", "--continue", dest="continue_", action="store_true",
+                        help="plain `agent-hopper`: continue the last session here (the receptionist's "
+                             "conversation, every role's agent session and jobs that were cut off)")
     parser.add_argument("--no-status", action="store_true",
                         help="plain `agent-hopper`: no live status line in the receptionist's CLI")
     sub = parser.add_subparsers(dest="command", metavar="{chat,run,init,config,quota,providers}")
@@ -438,6 +443,8 @@ def build_parser() -> argparse.ArgumentParser:
     ch.add_argument("--cwd", help="working directory for the agents (default: current)")
     ch.add_argument("--access", choices=list(run_mod.ACCESS_LEVELS),
                     help="access ceiling (default: each role's access, else workspace-write)")
+    ch.add_argument("-c", "--continue", dest="continue_", action="store_true", default=argparse.SUPPRESS,
+                    help="continue the last chat in this folder")
     ch.set_defaults(func=cmd_chat)
 
     i = sub.add_parser("init", help="create a setup file (interactive)")
@@ -513,7 +520,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
     cfg = _checked_config(args)
     opts = orchestrator.RunOptions(workdir=Path(getattr(args, "cwd", None) or ".").resolve(),
                                    access=getattr(args, "access", None))
-    return chat.run_chat(cfg, opts)
+    return chat.run_chat(cfg, opts, continue_=getattr(args, "continue_", False))
 
 
 def cmd_reception(args: argparse.Namespace) -> int:
@@ -531,21 +538,44 @@ def cmd_reception(args: argparse.Namespace) -> int:
     except registry.ProviderLoadError as exc:
         display.error(str(exc))
         return 2
+    store = SessionStore(workdir)
+    previous = store.receptionist()
+    resume = session_id = None
+    if getattr(args, "continue_", False):
+        if previous and previous.get("provider") == provider.name and provider.can_resume_interactive:
+            resume = previous["session_id"]
+        elif provider.name == "codex":
+            resume = "last"  # no id recorded (e.g. --no-status): this folder's latest Codex session
+        else:
+            display.notice(f"no earlier receptionist session in {provider.display_name} here; starting a new one")
+    elif provider.can_resume_interactive and provider.name == "claude":
+        import uuid
+        session_id = str(uuid.uuid4())  # known now, so `agent-hopper -c` can reopen it
+    instructions = reception.instructions(cfg) + (reception.resume_notes(cfg, workdir) if resume else "")
     kind = None if getattr(args, "no_status", False) else provider.status_line
     server = reception.server_spec(cfg.path, workdir, getattr(args, "access", None), statusline=kind == "mcp")
     status = None
     if kind:
         status = StatusLine(command=_statusline_command(cfg.path, workdir), mcp_server=server.name,
                             mcp_tool=reception.STATUS_TOOL)
-    command = provider.interactive_command(instructions=reception.instructions(cfg), mcp_servers=[server],
-                                           model=rec.primary.model, effort=rec.primary.effort, status=status)
+    command = provider.interactive_command(instructions=instructions, mcp_servers=[server],
+                                           model=rec.primary.model, effort=rec.primary.effort, status=status,
+                                           resume=resume, session_id=session_id)
     if command is None or not provider.is_installed():
         why = "is not installed" if not provider.is_installed() else "cannot take instructions and tools"
         display.notice(f"{provider.display_name} {why}; using agent-hopper's own chat")
         return cmd_chat(args)
+    if session_id:
+        store.set_receptionist(provider.name, session_id)
     if not getattr(args, "quiet", False):
-        display.team_banner(cfg, sys.stderr, subtitle=f"receptionist in {provider.display_name}",
-                            footer="job logs: .agent-hopper/logs/")
+        if resume:
+            subtitle = f"continuing in {provider.display_name}"
+            footer = "earlier conversation, team sessions and cut-off jobs restored"
+        else:
+            subtitle = f"receptionist in {provider.display_name}"
+            footer = "job logs: .agent-hopper/logs/" + \
+                ("   ·   continue the last session: agent-hopper -c" if previous else "")
+        display.team_banner(cfg, sys.stderr, subtitle=subtitle, footer=footer)
     os.chdir(workdir)
     os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})  # the CLI takes over the terminal
     return 0  # not reached
@@ -559,8 +589,22 @@ def cmd_mcp_receptionist(args: argparse.Namespace) -> int:
         print("agent-hopper mcp-receptionist: no config", file=sys.stderr)
         return 2
     opts = orchestrator.RunOptions(workdir=Path(args.cwd).resolve(), access=args.max_access)
+    _exit_on_signals()
     reception.Reception(cfg, opts, statusline=args.statusline).serve()
     return 0
+
+
+def _exit_on_signals() -> None:
+    """For agent-hopper's MCP servers: when the CLI that started them stops
+    them with a signal, unwind normally, so running agents are stopped and
+    their jobs marked as interrupted (and resumable)."""
+    import signal
+
+    def stop(signum, frame):
+        raise SystemExit(0)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
 
 
 def _statusline_command(config_path: Path, workdir: Path) -> str:
@@ -590,6 +634,8 @@ def cmd_statusline(args: argparse.Namespace) -> int:
             data = {}
     live = {"claude": w} if (w := status_mod.live_claude(data)) else {}
     workdir = Path(args.cwd or data.get("cwd") or ".").resolve()
+    if isinstance(data.get("session_id"), str):  # follows /clear and the like
+        SessionStore(workdir).set_receptionist("claude", data["session_id"])
     built = status_mod.build(cfg, workdir, live=live)
     print(status_mod.to_ansi(built, color=not os.environ.get("NO_COLOR")))
     return 0

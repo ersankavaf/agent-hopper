@@ -127,14 +127,19 @@ class Provider(ABC):
     # touching the conversation: "command" (a status line command), "mcp" (a
     # status line served by an MCP server) or None (it cannot).
     status_line: str | None = None
+    # Whether interactive_command can reopen a conversation (`resume`).
+    can_resume_interactive: bool = False
 
     def interactive_command(self, *, instructions: str, mcp_servers: list, model: str | None = None,
-                            effort: str | None = None, status: StatusLine | None = None) -> InteractiveCommand | None:
+                            effort: str | None = None, status: StatusLine | None = None,
+                            resume: str | None = None, session_id: str | None = None) -> InteractiveCommand | None:
         """The command that opens this provider's interactive CLI with extra
         `instructions` (appended to its system prompt) and `mcp_servers`, for
         the receptionist, and, when the CLI supports it (see status_line), the
-        live `status`. None when the CLI cannot take instructions and servers;
-        agent-hopper then uses its own chat instead."""
+        live `status`. resume: reopen that conversation (see
+        can_resume_interactive). session_id: a new conversation's id, for CLIs
+        that let the caller choose it. None when the CLI cannot take
+        instructions and servers; agent-hopper then uses its own chat instead."""
         return None
 
     def list_models(self) -> list[ModelInfo] | None:

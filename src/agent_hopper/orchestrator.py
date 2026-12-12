@@ -13,7 +13,9 @@ from typing import Callable
 from . import config as config_mod
 from . import delegate as delegate_mod
 from . import registry
+from . import run as run_mod
 from . import status as status_mod
+from .sessions import SessionStore
 from .config import AgentSpec, Config, RoleConfig
 from .providers.base import Provider
 from .review import ReviewedResult, ReviewedRunner
@@ -68,7 +70,8 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
     role = prepare_role(cfg, role_name, opts)
     job = status_mod.JobBoard(opts.workdir).start(role_name, task) if opts.track else None
     if job is not None:
-        on_event, on_notice = _tracked(job, on_event, on_notice)
+        on_event, on_notice = _tracked(job, on_event, on_notice, role=role, role_name=role_name,
+                                       store=SessionStore(opts.workdir), task=task)
     system, servers = opts.system, []
     lead_provider = providers.get(role.primary.provider)
     if role.name == "lead" and opts.delegate and delegate_mod.delegate_roles(cfg):
@@ -97,15 +100,30 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
             job.finish("stopped")
         raise
     if job is not None:
-        chain = reviewed.chain
-        job.finish("done" if chain.ok else ("quota" if chain.out_of_quota else "failed"))
+        job.finish(finish_state(reviewed.chain))
+        if not run_mod.SHUTDOWN.is_set():  # cut off: keep the session recorded mid-run
+            session = last_session(role, reviewed)
+            SessionStore(opts.workdir).set_agent("roles", role_name, provider=role.primary.provider,
+                                                 agent=role.primary.describe(), session_id=session)
     return role, reviewed
 
 
-def _tracked(job: status_mod.Job, on_event: EventHook, on_notice: Notice) -> tuple[EventHook, Notice]:
-    """Wrap the hooks so the job's entry follows the agent and its last step."""
+def finish_state(chain) -> str:
+    if run_mod.SHUTDOWN.is_set() and not chain.ok:
+        return "interrupted"
+    return "done" if chain.ok else ("quota" if chain.out_of_quota else "failed")
+
+
+def _tracked(job: status_mod.Job, on_event: EventHook, on_notice: Notice, *, role: RoleConfig,
+             role_name: str, store: SessionStore, task: str, kind: str = "roles") -> tuple[EventHook, Notice]:
+    """Wrap the hooks so the job's entry follows the agent and its last step,
+    and the role's session is recorded the moment its agent reports it."""
     def event_hook(spec, event) -> None:
         job.update(agent=spec.describe(), step=status_mod.step_text(event))
+        if event.kind == run_mod.SESSION and spec == role.primary and event.data.get("session_id"):
+            job.data["session_id"] = event.data["session_id"]
+            store.set_agent(kind, role_name, provider=spec.provider, agent=spec.describe(),
+                            session_id=event.data["session_id"], task=task)
         on_event(spec, event)
 
     def notice_hook(text: str) -> None:

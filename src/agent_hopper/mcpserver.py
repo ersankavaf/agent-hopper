@@ -46,7 +46,7 @@ def _version() -> str:
 
 def serve(tools: list[Tool], *, stdin: TextIO | None = None, stdout: TextIO | None = None,
           server_name: str = "agent-hopper", refuse: str | None = None,
-          resources: list[Resource] | None = None) -> None:
+          resources: list[Resource] | None = None, on_close: Callable[[], None] | None = None) -> None:
     """Serve `tools` (and `resources`) until stdin closes. `refuse`: list no
     tools and answer every call with this message (used inside subtasks so
     delegation cannot nest).
@@ -71,73 +71,83 @@ def serve(tools: list[Tool], *, stdin: TextIO | None = None, stdout: TextIO | No
     def text_result(ok: bool, text: str) -> dict[str, Any]:
         return {"isError": not ok, "content": [{"type": "text", "text": text}]}
 
-    for line in stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        method, msg_id = msg.get("method"), msg.get("id")
-        if msg_id is None:  # a notification (e.g. notifications/initialized)
-            continue
-        if method == "initialize":
-            requested = (msg.get("params") or {}).get("protocolVersion") or "2025-06-18"
-            caps: dict[str, Any] = {"tools": {}, **({"resources": {}} if by_uri else {})}
-            reply(msg_id, {"protocolVersion": requested, "capabilities": caps,
-                           "serverInfo": {"name": server_name, "version": _version()}})
-        elif method == "ping":
-            reply(msg_id, {})
-        elif method == "tools/list":
-            reply(msg_id, {"tools": [] if refuse else [t.definition for t in tools]})
-        elif method == "tools/call":
-            params = msg.get("params") or {}
-            if refuse:
-                reply(msg_id, text_result(False, refuse))
-                continue
-            tool = by_name.get(params.get("name"))
-            if tool is None:
-                reply(msg_id, error={"code": -32602, "message": f"unknown tool {params.get('name')!r}"})
-                continue
-            token = ((params.get("_meta") or {}).get("progressToken"))
-            count = [0]
-
-            def progress(text: str, token=token, count=count) -> None:
-                if token is None:
-                    return
-                count[0] += 1
-                send({"method": "notifications/progress",
-                      "params": {"progressToken": token, "progress": count[0], "message": text[:300]}})
-
-            def call(tool=tool, params=params, msg_id=msg_id, progress=progress) -> None:
-                try:
-                    ok, text = tool.handler(params.get("arguments") or {}, progress)
-                except Exception as exc:  # report, never crash the client's session
-                    ok, text = False, f"agent-hopper could not run {tool.name}: {exc}"
-                reply(msg_id, text_result(ok, text))
-
-            thread = threading.Thread(target=call, name=f"mcp-{tool.name}", daemon=True)
-            calls.append(thread)
-            thread.start()
-        elif method == "resources/list":
-            reply(msg_id, {"resources": [{"uri": r.uri, "name": r.name, "mimeType": r.mime_type}
-                                         for r in by_uri.values()]})
-        elif method == "resources/templates/list":
-            reply(msg_id, {"resourceTemplates": []})
-        elif method == "resources/read":
-            params = msg.get("params") or {}
-            res = by_uri.get(params.get("uri"))
-            if res is None:
-                reply(msg_id, error={"code": -32602, "message": f"unknown resource {params.get('uri')!r}"})
+    try:
+        for line in stdin:
+            line = line.strip()
+            if not line:
                 continue
             try:
-                text = res.reader(params)
-            except Exception as exc:  # noqa: BLE001
-                reply(msg_id, error={"code": -32603, "message": f"could not read {res.uri}: {exc}"})
+                msg = json.loads(line)
+            except json.JSONDecodeError:
                 continue
-            reply(msg_id, {"contents": [{"uri": res.uri, "mimeType": res.mime_type, "text": text}]})
-        else:
-            reply(msg_id, error={"code": -32601, "message": f"method not found: {method}"})
-    for thread in calls:  # stdin closed: let running calls send their results
-        thread.join()
+            method, msg_id = msg.get("method"), msg.get("id")
+            if msg_id is None:  # a notification (e.g. notifications/initialized)
+                continue
+            if method == "initialize":
+                requested = (msg.get("params") or {}).get("protocolVersion") or "2025-06-18"
+                caps: dict[str, Any] = {"tools": {}, **({"resources": {}} if by_uri else {})}
+                reply(msg_id, {"protocolVersion": requested, "capabilities": caps,
+                               "serverInfo": {"name": server_name, "version": _version()}})
+            elif method == "ping":
+                reply(msg_id, {})
+            elif method == "tools/list":
+                reply(msg_id, {"tools": [] if refuse else [t.definition for t in tools]})
+            elif method == "tools/call":
+                params = msg.get("params") or {}
+                if refuse:
+                    reply(msg_id, text_result(False, refuse))
+                    continue
+                tool = by_name.get(params.get("name"))
+                if tool is None:
+                    reply(msg_id, error={"code": -32602, "message": f"unknown tool {params.get('name')!r}"})
+                    continue
+                token = ((params.get("_meta") or {}).get("progressToken"))
+                count = [0]
+
+                def progress(text: str, token=token, count=count) -> None:
+                    if token is None:
+                        return
+                    count[0] += 1
+                    send({"method": "notifications/progress",
+                          "params": {"progressToken": token, "progress": count[0], "message": text[:300]}})
+
+                def call(tool=tool, params=params, msg_id=msg_id, progress=progress) -> None:
+                    try:
+                        ok, text = tool.handler(params.get("arguments") or {}, progress)
+                    except Exception as exc:  # report, never crash the client's session
+                        ok, text = False, f"agent-hopper could not run {tool.name}: {exc}"
+                    try:
+                        reply(msg_id, text_result(ok, text))
+                    except (OSError, ValueError):
+                        pass  # the client is gone (closed while the call ran)
+
+                thread = threading.Thread(target=call, name=f"mcp-{tool.name}", daemon=True)
+                calls.append(thread)
+                thread.start()
+            elif method == "resources/list":
+                reply(msg_id, {"resources": [{"uri": r.uri, "name": r.name, "mimeType": r.mime_type}
+                                             for r in by_uri.values()]})
+            elif method == "resources/templates/list":
+                reply(msg_id, {"resourceTemplates": []})
+            elif method == "resources/read":
+                params = msg.get("params") or {}
+                res = by_uri.get(params.get("uri"))
+                if res is None:
+                    reply(msg_id, error={"code": -32602, "message": f"unknown resource {params.get('uri')!r}"})
+                    continue
+                try:
+                    text = res.reader(params)
+                except Exception as exc:  # noqa: BLE001
+                    reply(msg_id, error={"code": -32603, "message": f"could not read {res.uri}: {exc}"})
+                    continue
+                reply(msg_id, {"contents": [{"uri": res.uri, "mimeType": res.mime_type, "text": text}]})
+            else:
+                reply(msg_id, error={"code": -32601, "message": f"method not found: {method}"})
+    finally:
+        # stdin closed or the server is being stopped: the client is gone.
+        # on_close stops what the calls run (agent-hopper's servers stop their
+        # agents, whose sessions stay resumable), then the calls end.
+        if on_close is not None and any(t.is_alive() for t in calls):
+            on_close()
+        for thread in calls:
+            thread.join(timeout=30)

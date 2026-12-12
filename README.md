@@ -91,6 +91,19 @@ codex     5h          100%  ##########  12:01 (in 3h 42m)         BLOCKED
 Kota okuma ücretsizdir (model çağrılmaz). `--allow-spend`, ücretsiz yöntem
 çalışmazsa küçük bir model çağrısına izin verir.
 
+## Kaldığın yerden devam: `agent-hopper -c`
+
+`agent-hopper`'ı kapatıp sonra aynı klasörde `agent-hopper -c` dersen oturum aynen geri gelir:
+
+- **Resepsiyonist:** Aynı Claude Code ya da Codex konuşması açılır, önceki mesajlar yerinde olur.
+- **Ekip (lead, mid, simple):** Her rolün son agent oturumu saklanır. "Devam et" ya da "şunu da düzelt" dediğinde agent kendi oturumundan, bildikleriyle devam eder.
+- **Alt-agent'lar:** Lead'in delege ettiği her rolün oturumu da saklanır. Lead bir alt işi `continue` ile sürdürebilir.
+- **Yarıda kesilen işler:** agent-hopper kapanırken çalışan agent'lar durdurulur, oturumları saklanır. Açılınca resepsiyoniste hangi işlerin yarıda kaldığı söylenir.
+  - Aynı iş tekrar gönderildiğinde agent yeni oturum açmaz, kesildiği oturumdan devam eder. Ona da "kesintiye uğradın, yapılanları kontrol et ve bitir" denir.
+  - Bu, lead'in alt işleri için de geçerlidir.
+
+Bilgiler proje klasöründe `.agent-hopper/session.json` dosyasında tutulur. Yerleşik sohbet için: `agent-hopper chat -c`.
+
 ## Canlı durum satırı
 
 `agent-hopper` resepsiyonisti Claude Code ya da Codex içinde açtığında, o CLI'ın kendi alt satırında agent-hopper'ın durumu görünür. Bu satır sohbete hiçbir şey eklemez:

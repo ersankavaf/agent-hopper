@@ -28,7 +28,9 @@ from typing import Any
 
 from . import config as config_mod
 from . import mcpserver, orchestrator
+from . import run as run_mod
 from .config import Config
+from .sessions import RESUME_NOTE, SessionStore, cut_off_session
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
 
 SERVER_NAME = "agent_hopper"
@@ -80,6 +82,32 @@ STATUS_TOOL = "statusline"
 STATUS_URI = "ui://agent-hopper/status"
 
 
+def resume_notes(cfg: Config, workdir: Path) -> str:
+    """Added to the instructions when `agent-hopper -c` reopens the
+    receptionist: what was cut off and which agents can continue."""
+    from . import status as status_mod
+    store = SessionStore(workdir)
+    jobs = status_mod.JobBoard(workdir).jobs()
+    lines = ["", "# This session was resumed",
+             "agent-hopper was closed and opened again; the conversation above is the earlier one."]
+    cut = []
+    for role in work_roles(cfg):
+        latest = next((j for j in jobs if j.get("role") == role and not j.get("parent")), None)
+        if latest and latest.get("state") in ("interrupted", "stopped", "running"):
+            subs = [j for j in jobs if j.get("parent") == latest["id"] and j.get("state") != "done"]
+            cut.append(f"- {role}: \"{latest.get('task', '')}\""
+                       + (f" (its subtasks cut off: {', '.join(j['role'] for j in subs)})" if subs else ""))
+    if cut:
+        lines += ["Jobs cut off when agent-hopper closed:", *cut,
+                  "Tell the user about them. To finish one, dispatch to the same role with continue: true and "
+                  "a task such as \"You were interrupted; continue where you left off and finish the job.\" "
+                  "The agent resumes its own session, and its subtasks can resume theirs."]
+    saved = [r for r in work_roles(cfg) if store.agent("roles", r)]
+    if saved:
+        lines.append("Roles whose last session can be continued (continue: true): " + ", ".join(saved) + ".")
+    return "\n".join(lines) if (cut or saved) else "\n".join(lines[:3])
+
+
 def server_spec(config_path: Path, workdir: Path, max_access: str | None = None,
                 statusline: bool = False) -> McpServer:
     """statusline: also serve the live status as an MCP status line (for Codex)."""
@@ -111,7 +139,8 @@ def tool_definitions(cfg: Config) -> dict[str, dict[str, Any]]:
                     "role": {"type": "string", "enum": roles},
                     "task": {"type": "string", "description": "complete, self-contained instructions"},
                     "continue": {"type": "boolean", "default": False,
-                                 "description": "true for a follow-up to this role's previous job"},
+                                 "description": "true for a follow-up to this role's previous job, or to "
+                                                "finish a job that was cut off when agent-hopper closed"},
                 },
                 "required": ["role", "task"],
             },
@@ -130,13 +159,18 @@ class Reception:
     def __init__(self, cfg: Config, opts: orchestrator.RunOptions, statusline: bool = False) -> None:
         self.cfg, self.opts, self.statusline = cfg, opts, statusline
         self.providers = orchestrator.load_providers(cfg, lambda w: None)
-        self.role_sessions: dict[str, str] = {}
+        self.store = SessionStore(opts.workdir)
 
     def dispatch(self, args: dict[str, Any], progress: mcpserver.Progress) -> tuple[bool, str]:
         role_name, task = args.get("role"), (args.get("task") or "").strip()
         if role_name not in work_roles(self.cfg) or not task:
             return False, f"role must be one of {work_roles(self.cfg)} and task must not be empty"
-        resume = self.role_sessions.get(role_name) if args.get("continue") else None
+        primary = self.cfg.roles[role_name].primary
+        resume = self.store.resume_for("roles", role_name, primary.provider) if args.get("continue") else None
+        cut = cut_off_session(self.opts.workdir, role_name, task, primary.provider, subtask=False)
+        prompt = None
+        if cut and (resume is None or resume == cut):  # the cut-off job sent again: pick it up where it stopped
+            resume, prompt = cut, RESUME_NOTE + task
 
         log_dir = self.opts.workdir / LOG_DIR
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -157,18 +191,13 @@ class Reception:
                     progress(f"{ROLE_ICONS.get(role_name, '•')} {spec.provider}: {event.text[:150]}")
 
             if resume:
-                note(f"🔁 continuing {role_name}'s previous session")
+                note(f"🔁 continuing {role_name}'s " + ("cut-off job" if prompt else "previous session"))
             role, reviewed = orchestrator.run_role(self.cfg, role_name, task, providers=self.providers,
                                                    opts=self.opts, on_event=on_event, on_notice=note,
-                                                   resume=resume)
+                                                   resume=resume, prompt=prompt)
             status = orchestrator.status_line(role, reviewed, self.opts)
             log.write(f"\n· {status}\n")
 
-        session = orchestrator.last_session(role, reviewed)
-        if session:
-            self.role_sessions[role_name] = session
-        else:
-            self.role_sessions.pop(role_name, None)
         chain = reviewed.chain
         mark = "✅" if chain.ok else ("🛑" if chain.out_of_quota else "❌")
         parts = [f"{mark} {ROLE_ICONS.get(role_name, '')} {role_name} job {status}", f"📂 log: {log_path}"]
@@ -206,6 +235,9 @@ class Reception:
         from . import status as status_mod
         snapshot = (params.get("_meta") or {}).get("com.openai/codex-statusline-state") or {}
         live = {"codex": w} if (w := status_mod.live_codex(snapshot)) else {}
+        thread_id = (snapshot.get("thread") or {}).get("id")
+        if thread_id:  # Codex's conversation id: `agent-hopper -c` reopens it
+            self.store.set_receptionist("codex", thread_id)
         built = status_mod.build(self.cfg, self.opts.workdir, live=live)
         return json.dumps(status_mod.to_codex_tree(built), ensure_ascii=False)
 
@@ -219,7 +251,8 @@ class Reception:
         if self.statusline:
             tools.append(mcpserver.Tool(STATUS_TOOL_DEF, lambda args, progress: (True, f"status: {STATUS_URI}")))
             resources.append(mcpserver.Resource(STATUS_URI, "status", lambda params: self.status_tree(params)))
-        mcpserver.serve(tools, server_name="agent-hopper-reception", resources=resources, **kwargs)
+        mcpserver.serve(tools, server_name="agent-hopper-reception", resources=resources,
+                        on_close=run_mod.shut_down, **kwargs)
 
 
 # Codex finds a status line provider through a tool that names its resource.

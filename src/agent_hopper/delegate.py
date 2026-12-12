@@ -23,7 +23,9 @@ from typing import Any, Callable, TextIO
 from . import config as config_mod
 from . import mcpserver
 from . import status as status_mod
-from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
+from . import run as run_mod
+from .run import ERROR, MESSAGE, SESSION, TOOL_CALL, McpServer
+from .sessions import RESUME_NOTE, SessionStore, cut_off_session
 
 # Set in the environment of every agent a subtask runs. A delegate server
 # started inside a subtask offers no tools, so only the lead can delegate,
@@ -65,6 +67,8 @@ def lead_instructions(cfg: config_mod.Config) -> str:
         "- Subtasks run one at a time in the same working directory.",
         "- Check the result yourself before relying on it. Delegate again or fix it if it is wrong.",
         "- Do not delegate work that is faster to do yourself than to describe.",
+        "- Set continue to true for a follow-up to a role's previous subtask, or to resume a subtask that "
+        "was cut off; that agent then continues its own session with what it already knows.",
     ]
     return "\n".join(lines)
 
@@ -104,20 +108,25 @@ def tool_definition(cfg: config_mod.Config) -> dict[str, Any]:
             "properties": {
                 "role": {"type": "string", "enum": roles, "description": "which agent does the work"},
                 "task": {"type": "string", "description": "complete, self-contained instructions"},
+                "continue": {"type": "boolean", "default": False,
+                             "description": "true to continue that role's previous subtask session (a "
+                                            "follow-up or fix, or one cut off when agent-hopper closed)"},
             },
             "required": ["role", "task"],
         },
     }
 
 
-SubtaskRunner = Callable[[str, str], tuple[bool, str]]  # (role, task) -> (ok, report text)
+SubtaskRunner = Callable[..., tuple[bool, str]]  # (role, task, continue_previous=False) -> (ok, report text)
 
 
 def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str | None) -> SubtaskRunner:
     from . import registry
     from .review import ReviewedRunner
 
-    def run_subtask(role: str, task: str) -> tuple[bool, str]:
+    store = SessionStore(workdir)
+
+    def run_subtask(role: str, task: str, continue_previous: bool = False) -> tuple[bool, str]:
         providers = {}
         rc = cfg.roles[role]
         for spec in [rc.primary, *rc.fallbacks]:
@@ -135,6 +144,10 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
 
             def on_event(spec, event):
                 job.update(agent=spec.describe(), step=status_mod.step_text(event))
+                if event.kind == SESSION and spec == rc.primary and event.data.get("session_id"):
+                    job.data["session_id"] = event.data["session_id"]
+                    store.set_agent("subtasks", role, provider=spec.provider, agent=spec.describe(),
+                                    session_id=event.data["session_id"], task=task)
                 if event.kind in (TOOL_CALL, MESSAGE, ERROR):
                     log.write(f"[{spec.describe()}] {event.kind}: {event.text[:500]}\n")
                     log.flush()
@@ -148,13 +161,25 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
             log.write(f"» {role} access: {access}\n")
             runner = ReviewedRunner(rc, cfg.handover, providers, workdir=workdir, access=access,
                                     on_event=on_event, on_notice=on_notice)
+            resume = store.resume_for("subtasks", role, rc.primary.provider) if continue_previous else None
+            prompt = None
+            cut = cut_off_session(workdir, role, task, rc.primary.provider, subtask=True)
+            if cut and (resume is None or resume == cut):  # the cut-off subtask sent again
+                resume, prompt = cut, RESUME_NOTE + task
+            if continue_previous or prompt:
+                log.write(f"» continuing {role}'s {'cut-off subtask' if prompt else 'previous session'}: "
+                          f"{resume or 'none recorded, starting fresh'}\n")
             try:
-                reviewed = runner.run(task)
+                reviewed = runner.run(task, prompt=prompt, resume=resume)
             except BaseException:
                 job.finish("stopped")
                 raise
         chain = reviewed.chain
-        job.finish("done" if chain.ok else ("quota" if chain.out_of_quota else "failed"))
+        from . import orchestrator
+        job.finish(orchestrator.finish_state(chain))
+        if not run_mod.SHUTDOWN.is_set():
+            store.set_agent("subtasks", role, provider=rc.primary.provider, agent=rc.primary.describe(),
+                            session_id=orchestrator.last_session(rc, reviewed))
         used = list(dict.fromkeys(a.agent.describe() for c in reviewed.chains for a in c.attempts if a.result))
         head = (f"{role} subtask {'finished' if chain.ok else 'FAILED'}"
                 f" (agent: {', '.join(used) or 'none'}; log: {log_path})")
@@ -186,9 +211,11 @@ def serve(cfg: config_mod.Config, run_subtask: SubtaskRunner, *, stdin: TextIO =
         role, task = args.get("role"), (args.get("task") or "").strip()
         if role not in allowed or not task:
             return False, f"role must be one of {allowed} and task must not be empty"
+        if args.get("continue"):
+            return run_subtask(role, task, True)
         return run_subtask(role, task)
 
-    mcpserver.serve([mcpserver.Tool(definition, handle)], stdin=stdin, stdout=stdout,
+    mcpserver.serve([mcpserver.Tool(definition, handle)], stdin=stdin, stdout=stdout, on_close=run_mod.shut_down,
                     refuse="delegate is only available to the lead agent; do this subtask yourself" if nested else None)
 
 
