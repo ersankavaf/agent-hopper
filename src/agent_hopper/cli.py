@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -393,7 +394,9 @@ def cmd_mcp_delegate(args: argparse.Namespace) -> int:
         print("agent-hopper mcp-delegate: no config", file=sys.stderr)
         return 2
     workdir = Path(args.cwd).resolve()
-    delegate_mod.serve(cfg, delegate_mod.make_subtask_runner(cfg, workdir, args.access))
+    nested = bool(os.environ.get(delegate_mod.SUBTASK_ENV))
+    os.environ[delegate_mod.SUBTASK_ENV] = "1"  # inherited by every agent a subtask starts
+    delegate_mod.serve(cfg, delegate_mod.make_subtask_runner(cfg, workdir, args.access), nested=nested)
     return 0
 
 

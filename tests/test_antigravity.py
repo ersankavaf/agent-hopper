@@ -4,6 +4,8 @@ is a real run, with paths shortened)."""
 from __future__ import annotations
 
 import json
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -12,7 +14,8 @@ from agent_hopper.handover import Activity
 from agent_hopper.proc import RunResult
 from agent_hopper.providers import antigravity as agy
 from agent_hopper.quota import WEEKLY
-from agent_hopper.run import ERROR, MESSAGE, SESSION, TOOL_CALL, TOOL_RESULT, McpServer, RunRequest, RunState
+from agent_hopper.run import (ERROR, MESSAGE, SESSION, TOOL_CALL, TOOL_RESULT, JsonlAgentRun, McpServer,
+                              RunRequest, RunState)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "agy_write_file.jsonl"
 
@@ -71,6 +74,15 @@ class ParseTests(unittest.TestCase):
         self.assertIn("permission", res.error)
         self.assertEqual(events[-1].kind, ERROR)
 
+    def test_mcp_call_shows_the_real_tool(self):
+        # Parameters as recorded by agy 1.5.30 for a delegate call.
+        events, _ = parse([{"event": "step_update", "step_update": {"step_index": 5, "state": "DONE",
+                            "step_type": "tool", "tool_info": {"name": "call_mcp_tool", "parameters": {
+                                "ServerName": "agent_hopper", "ToolName": "delegate",
+                                "Arguments": {"role": "simple", "task": "make b.txt"}}}}}])
+        self.assertEqual(events[0].data["name"], "mcp__agent_hopper__delegate")
+        self.assertEqual(events[0].data["input"], {"role": "simple", "task": "make b.txt"})
+
     def test_failed_tool(self):
         events, _ = parse([{"event": "step_update", "step_update": {"step_index": 4, "state": "DONE",
                             "step_type": "tool", "tool_info": {"name": "run_command",
@@ -96,10 +108,84 @@ class CommandTests(unittest.TestCase):
         self.assertIn("--dangerously-skip-permissions", agy.build_run_command(RunRequest("x", access="full")))
         self.assertTrue(agy.build_run_command(RunRequest("-x", access="full"))[2] == " -x")
 
-    def test_mcp_is_not_supported(self):
-        self.assertFalse(agy.AntigravityProvider.supports_mcp)
-        server = McpServer("agent_hopper", "py")
-        self.assertNotIn("--mcp-config", agy.build_run_command(RunRequest("x", mcp_servers=[server])))
+    def test_mcp_tools_are_allowed_per_run(self):
+        server = McpServer("agent_hopper", "py", tools=("delegate",))
+        cmd = agy.build_run_command(RunRequest("x", access="read-only", mcp_servers=[server]))
+        settings = json.loads(cmd[cmd.index("--settings") + 1])
+        self.assertEqual(settings["permissions"], {"deny": ["write_file(/)"], "allow": ["mcp(agent_hopper/delegate)"]})
+        self.assertNotIn("--mcp-config", cmd)  # agy has no such flag
+        full = agy.build_run_command(RunRequest("x", access="full", mcp_servers=[server]))
+        self.assertNotIn("--settings", full)  # full access approves everything anyway
+
+
+SERVER = McpServer("agent_hopper", "/py", ("-m", "agent_hopper"), (("A", "1"),), ("delegate",))
+
+
+class WorkspaceMcpTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.workdir = Path(self.tmp.name)
+        self.file = self.workdir / ".agents" / "mcp_config.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_new_file_and_folder_are_removed_again(self):
+        cache = self.workdir / "agy-mcp-cache"
+        (cache / "agent_hopper").mkdir(parents=True)  # what agy leaves behind
+        (cache / "github").mkdir()
+        (cache / "github" / "tool.json").write_text("{}")
+        mcp = agy.WorkspaceMcp(self.workdir, [SERVER], agy_home=cache)
+        mcp.install()
+        conf = json.loads(self.file.read_text())
+        self.assertEqual(conf["mcpServers"]["agent_hopper"], {"command": "/py", "args": ["-m", "agent_hopper"],
+                                                              "env": {"A": "1"}})
+        mcp.restore()
+        self.assertFalse((self.workdir / ".agents").exists())
+        self.assertFalse((cache / "agent_hopper").exists())  # empty cache folder removed
+        self.assertTrue((cache / "github" / "tool.json").exists())  # other servers untouched
+
+    def test_existing_file_is_restored_byte_for_byte(self):
+        self.file.parent.mkdir()
+        (self.file.parent / "rules.md").write_text("keep me")
+        original = '{\n  "mcpServers": {"github": {"command": "gh-mcp"}},\n  "x": 1\n}\n'
+        self.file.write_text(original)
+        mcp = agy.WorkspaceMcp(self.workdir, [SERVER], agy_home=self.workdir / "cache")
+        mcp.install()
+        conf = json.loads(self.file.read_text())
+        self.assertEqual(set(conf["mcpServers"]), {"github", "agent_hopper"})  # the user's servers stay
+        self.assertEqual(conf["x"], 1)
+        mcp.restore()
+        self.assertEqual(self.file.read_text(), original)
+        self.assertEqual((self.file.parent / "rules.md").read_text(), "keep me")
+        self.assertFalse(mcp.backup.exists())
+
+    def test_leftover_from_a_crashed_run_is_recovered(self):
+        self.file.parent.mkdir()
+        self.file.write_text('{"mcpServers": {}}')
+        crashed = agy.WorkspaceMcp(self.workdir, [SERVER])
+        crashed.install()  # never restored
+        again = agy.WorkspaceMcp(self.workdir, [SERVER])
+        again.install()
+        again.restore()
+        self.assertEqual(self.file.read_text(), '{"mcpServers": {}}')
+
+    def test_unreadable_file_is_left_alone(self):
+        self.file.parent.mkdir()
+        self.file.write_text("{ not json")
+        with self.assertRaises(ValueError):
+            agy.WorkspaceMcp(self.workdir, [SERVER]).install()
+        self.assertEqual(self.file.read_text(), "{ not json")
+
+    def test_run_installs_and_restores_around_the_process(self):
+        provider = agy.AntigravityProvider()
+        run = provider.run(RunRequest("x", workdir=self.workdir, mcp_servers=[SERVER]))
+        # Swap in a child process that reports whether the config exists while it runs.
+        run.args = [sys.executable, "-c", "import json,os;print(json.dumps({'event':'result','result':"
+                    "{'status':'SUCCESS','response':str(os.path.exists('.agents/mcp_config.json'))}}))"]
+        list(run)
+        self.assertEqual(run.result.final_text, "True")
+        self.assertFalse((self.workdir / ".agents").exists())
 
 
 class ProviderTests(unittest.TestCase):
@@ -124,7 +210,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_registered_and_mcp_flags(self):
         self.assertIs(registry.get("antigravity"), agy.AntigravityProvider)
-        for name in ("claude", "codex", "qwen"):
+        for name in ("claude", "codex", "qwen", "antigravity"):
             self.assertTrue(registry.get(name).supports_mcp, name)
 
 

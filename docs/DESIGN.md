@@ -221,7 +221,7 @@ Erişim seviyeleri (gerçek CLI'larla denendi):
 |---|---|---|---|---|---|
 | `claude` | Claude Code | Claude Pro/Max | `/usage` + akış | var | |
 | `codex` | Codex CLI | ChatGPT Plus/Pro | app-server | var | model listesi canlı |
-| `antigravity` | Antigravity CLI (`agy`) | Google hesabı (`agy login`; ücretsiz, AI Pro/Ultra) | `agy usage --json` | var (model adında da) | Lead olursa delege edemez (çalıştırma başına MCP yok) |
+| `antigravity` | Antigravity CLI (`agy`) | Google hesabı (`agy login`; ücretsiz, AI Pro/Ultra) | `agy usage --json` | var (model adında da) | Delege için geçici `.agents/mcp_config.json` |
 | `qwen` | Qwen Code (`@qwen-code/qwen-code`) | Qwen hesabı (chat.qwen.ai Plus/Pro) ya da Alibaba Coding Plan, `qwen` içinde `/auth` | **yok** | yok | Bedava Qwen OAuth 2026-04-15'te kapandı |
 
 **Qwen Code** (0.29.10 ile kontrol edildi): stream-json çıktısı Claude Code'unkiyle
@@ -265,10 +265,23 @@ agent-hopper sadece resmi programı çalıştırıyor.
   çalıştırmalarda agent'a shell olmadığı söyleniyor ve boş cevap hata sayılıyor.
   Gerçek denemede kritik `ls` denediği için cevapsız kalmıştı; düzeltmeden sonra
   dosya araçlarıyla inceleyip onay verdi.
-- MCP sunucuları sadece kalıcı `mcp_config.json` dosyalarından okunuyor, bu yüzden
-  agy lead olduğunda `delegate` aracını alamıyor; `run` bunu bildirip işi lead'e
-  bırakıyor (`Provider.supports_mcp`). Resepsiyonist, orta/basit, kritik ve yedek
-  olarak sorunsuz.
+- MCP sunucuları sadece `mcp_config.json` dosyalarından okunuyor (çalıştırma başına
+  bayrak yok). agy lead olduğunda `delegate` aracı, çalıştırma süresince çalışma
+  klasörünün `.agents/mcp_config.json` dosyasına eklenir (`WorkspaceMcp`):
+  - Dosya varsa yanına yedeklenir, kullanıcının sunucuları korunur, çalıştırma
+    bitince dosya **birebir** geri yazılır; yoksa oluşturulur ve sonra silinir
+    (klasör de, agent-hopper açtıysa).
+  - Çöken bir çalıştırmanın bıraktığı yedek, bir sonraki çalıştırmada önce geri yüklenir.
+  - Okunamayan (bozuk JSON) bir dosyaya dokunulmaz; çalıştırma hata verir.
+  - Araç izni çalıştırmaya özel `mcp(agent_hopper/delegate)` kuralıyla verilir.
+  - agy'nin oturum sırasında açtığı `~/.gemini/antigravity-cli/mcp/agent_hopper/`
+    önbellek klasörü, boşsa, sonradan kaldırılır.
+  - agy MCP çağrılarını `call_mcp_tool {ServerName, ToolName, Arguments}` ile yapıyor;
+    plugin gerçek aracı gösteriyor.
+- Dosya klasörde durduğu için alt işlerdeki agy agent'ları da `delegate`'i görebilir.
+  Bunu sunucu engelliyor: bir alt işin içinden başlatılan delegate sunucusu
+  (`AGENT_HOPPER_SUBTASK` ortam değişkeni) araç listelemez ve çağrıyı reddeder.
+  Böylece sadece lead delege edebilir, iç içe delege zinciri oluşmaz.
 
 ## Kota okuma (araştırıldı ve doğrulandı, 2026-12-12)
 

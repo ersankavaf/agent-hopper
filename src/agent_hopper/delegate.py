@@ -23,6 +23,11 @@ from typing import Any, Callable, TextIO
 from . import config as config_mod
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
 
+# Set in the environment of every agent a subtask runs. A delegate server
+# started inside a subtask offers no tools, so only the lead can delegate,
+# even when a provider (agy) loads MCP servers from a shared workspace file.
+SUBTASK_ENV = "AGENT_HOPPER_SUBTASK"
+
 SERVER_NAME = "agent_hopper"
 TOOL = "delegate"
 DELEGATE_ROLES = ("mid", "simple")
@@ -146,8 +151,12 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, access: str) -> S
 
 
 def serve(cfg: config_mod.Config, run_subtask: SubtaskRunner, *, stdin: TextIO = sys.stdin,
-          stdout: TextIO = sys.stdout) -> None:
-    """A minimal MCP server (JSON-RPC 2.0, newline-delimited, over stdio)."""
+          stdout: TextIO = sys.stdout, nested: bool = False) -> None:
+    """A minimal MCP server (JSON-RPC 2.0, newline-delimited, over stdio).
+
+    nested: the server was started by an agent that is itself a subtask; it
+    then lists no tools and refuses calls.
+    """
 
     def reply(msg_id: Any, result: Any = None, error: dict[str, Any] | None = None) -> None:
         msg: dict[str, Any] = {"jsonrpc": "2.0", "id": msg_id}
@@ -177,7 +186,10 @@ def serve(cfg: config_mod.Config, run_subtask: SubtaskRunner, *, stdin: TextIO =
         elif method == "ping":
             reply(msg_id, {})
         elif method == "tools/list":
-            reply(msg_id, {"tools": [tool]})
+            reply(msg_id, {"tools": [] if nested else [tool]})
+        elif method == "tools/call" and nested:
+            reply(msg_id, {"isError": True, "content": [{"type": "text", "text":
+                  "delegate is only available to the lead agent; do this subtask yourself"}]})
         elif method == "tools/call":
             params = msg.get("params") or {}
             args = params.get("arguments") or {}

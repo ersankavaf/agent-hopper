@@ -71,6 +71,16 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(replies[5]["error"]["code"], -32601)
         self.assertEqual(calls, [("simple", "rename x to y")])
 
+    def test_nested_server_offers_no_tools(self):
+        out = io.StringIO()
+        delegate.serve(CFG, lambda r, t: (True, "x"), nested=True, stdout=out, stdin=io.StringIO(rpc(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "delegate", "arguments": {"role": "simple", "task": "t"}}})))
+        replies = {r["id"]: r for r in map(json.loads, out.getvalue().splitlines())}
+        self.assertEqual(replies[1]["result"]["tools"], [])
+        self.assertTrue(replies[2]["result"]["isError"])
+
     def test_runner_crash_is_reported_not_raised(self):
         def boom(role, task):
             raise RuntimeError("disk full")
@@ -86,7 +96,8 @@ class ServerTests(unittest.TestCase):
             path = Path(d, "agent-hopper.toml")
             path.write_text(CFG_TEXT)
             spec = delegate.server_spec(path, Path(d), "read-only")
-            env = {**os.environ, **dict(spec.env)}
+            env = {k: v for k, v in os.environ.items() if k != delegate.SUBTASK_ENV}
+            env.update(dict(spec.env))
             with JsonRpcStdioClient([spec.command, *spec.args], cwd=d, popen=lambda *a, **k: __import__(
                     "subprocess").Popen(*a, env=env, **k)) as client:
                 client.request("initialize", {"protocolVersion": "2025-06-18"})

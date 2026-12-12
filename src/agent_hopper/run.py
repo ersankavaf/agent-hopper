@@ -129,8 +129,12 @@ class JsonlAgentRun:
 
     def __init__(self, provider: str, args: list[str], parser: LineParser, *, cwd: Path,
                  timeout: float | None = None, env: dict[str, str] | None = None,
+                 on_start: Callable[[], None] | None = None, on_finish: Callable[[], None] | None = None,
                  popen: Callable[..., Any] = subprocess.Popen) -> None:
         self.args, self.cwd, self.timeout = args, cwd, timeout
+        # Setup and cleanup a provider needs around the process (e.g. a temporary
+        # config file). on_finish runs exactly once if on_start ran.
+        self._on_start, self._on_finish = on_start, on_finish
         self.env = {**os.environ, **env} if env else None
         self._parser, self._popen = parser, popen
         self._state = RunState(provider)
@@ -154,6 +158,20 @@ class JsonlAgentRun:
             raise RuntimeError("a run can only be iterated once")
         self._started = True
         res, start = self.result, time.monotonic()
+        try:
+            if self._on_start:
+                self._on_start()
+        except Exception as exc:  # e.g. the workdir is not writable
+            res.error = f"could not prepare the run: {exc}"
+            yield AgentEvent(ERROR, res.error)
+            return
+        try:
+            yield from self._stream(res, start)
+        finally:
+            if self._on_finish:
+                self._on_finish()
+
+    def _stream(self, res: RunResult, start: float) -> Iterator[AgentEvent]:
         try:
             self._proc = self._popen(self.args, cwd=str(self.cwd), env=self.env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)

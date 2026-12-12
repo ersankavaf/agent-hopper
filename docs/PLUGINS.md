@@ -113,8 +113,11 @@ class GeminiProvider(Provider):
 aracı bu yoldan gelir. Plugin bunları CLI'ının MCP ayarına çevirmeli, izin
 listesi kullanıyorsa `tools`'u listeye eklemeli ve araç zaman aşımını
 `tool_timeout_s`'e çıkarmalı ve sınıfta `supports_mcp = True` demeli (varsayılan
-`False`). CLI'ı çalıştırma başına MCP desteklemiyorsa lead rolünde delege edemez;
-`run` bunu bildirir, başka her şey çalışır.
+`False`). CLI'ın çalıştırma başına MCP bayrağı yoksa geçici bir ayar dosyasıyla
+da çözülebilir: `JsonlAgentRun(on_start=..., on_finish=...)` kancaları süreçten önce
+kurmayı ve sonra (hata ya da iptal olsa bile) geri almayı sağlar; Antigravity
+plugin'i böyle yapıyor. Hiçbiri yoksa lead rolünde delege edemez; `run` bunu
+bildirir, başka her şey çalışır.
 
 **Olay türleri** (her sağlayıcı için aynı): `session`, `message`, `tool_call`,
 `tool_result`, `quota`, `error`, `other`. Orijinal satır `raw`'da saklanır.

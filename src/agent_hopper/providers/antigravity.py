@@ -20,9 +20,12 @@ between users. This plugin only ever runs the official binary.
 - A shell command that needs approval is auto-denied in headless mode, and agy
   then ends the turn with status SUCCESS and an empty answer. Restricted runs
   tell the agent shell is unavailable, and an empty answer counts as a failure.
-- No per-run MCP servers (only persistent mcp_config.json files), so an agy
-  lead cannot get agent-hopper's delegate tool. No system-prompt flag either;
-  extra instructions are put in front of the prompt.
+- No per-run MCP flag: agy reads MCP servers only from mcp_config.json files.
+  For a run with MCP servers (a lead's delegate tool) they are added to the
+  workspace file <workdir>/.agents/mcp_config.json for the length of the run
+  and the file is restored afterwards (WorkspaceMcp); their tools are allowed
+  with a per-run mcp(server/tool) rule. No system-prompt flag either; extra
+  instructions are put in front of the prompt.
 
 Checked against agy 1.5.30.
 """
@@ -31,20 +34,88 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from ..quota import WEEKLY, QuotaReport, QuotaWindow, clamp_fraction
-from ..run import (ERROR, MESSAGE, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun, RunRequest,
-                   RunState, shorten)
+from ..run import (ERROR, MESSAGE, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun, McpServer,
+                   RunRequest, RunState, shorten)
 from . import claude
 from .base import ModelInfo, Provider, Recommendation
 
 EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")  # from `agy --help`
-_ACCESS = {
-    "read-only": ["--mode", "accept-edits", "--settings", json.dumps({"permissions": {"deny": ["write_file(/)"]}})],
-    "workspace-write": ["--mode", "accept-edits"],
-    "full": ["--dangerously-skip-permissions"],
-}
+_MODE = {"read-only": ["--mode", "accept-edits"], "workspace-write": ["--mode", "accept-edits"],
+         "full": ["--dangerously-skip-permissions"]}
+_DENY = {"read-only": ["write_file(/)"]}  # per-run rules, passed with --settings and never saved
+
+MCP_FILE = Path(".agents") / "mcp_config.json"  # agy's workspace MCP config
+BACKUP_SUFFIX = ".agent-hopper-backup"
+_ABSENT = "__agent_hopper_absent__"
+
+
+class WorkspaceMcp:
+    """Adds MCP servers to <workdir>/.agents/mcp_config.json for one run.
+
+    agy reads MCP servers only from config files, so this is how a lead on agy
+    gets the delegate tool. The original file is backed up next to it and put
+    back exactly when the run ends; a file or folder that did not exist is
+    removed again. A backup left by a crashed run is restored first.
+    """
+
+    def __init__(self, workdir: Path, servers: list[McpServer], *, agy_home: Path | None = None) -> None:
+        # agy keeps a per-server tool-schema cache here during a session and
+        # leaves an empty folder behind; restore() removes it when empty.
+        self.cache_root = agy_home or Path.home() / ".gemini" / "antigravity-cli" / "mcp"
+        self.dir = Path(workdir) / MCP_FILE.parent
+        self.path = Path(workdir) / MCP_FILE
+        self.backup = self.path.with_name(self.path.name + BACKUP_SUFFIX)
+        self.servers = servers
+
+    def install(self) -> None:
+        self.recover()
+        created_dir = not self.dir.exists()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            original = self.path.read_text(encoding="utf-8")
+            data = json.loads(original)  # an unreadable file is left alone: the run fails instead
+            if not isinstance(data, dict):
+                raise ValueError(f"{self.path} is not a JSON object")
+        else:
+            original, data = None, {}
+        marker = {_ABSENT: True, "created_dir": created_dir}
+        self.backup.write_text(original if original is not None else json.dumps(marker), encoding="utf-8")
+        servers = dict(data.get("mcpServers") or {})
+        for s in self.servers:
+            servers[s.name] = {"command": s.command, "args": list(s.args), "env": dict(s.env)}
+        self.path.write_text(json.dumps({**data, "mcpServers": servers}, indent=2) + "\n", encoding="utf-8")
+
+    def recover(self) -> None:
+        if not self.backup.exists():
+            return
+        text = self.backup.read_text(encoding="utf-8")
+        try:
+            marker = json.loads(text)
+        except json.JSONDecodeError:
+            marker = None
+        if isinstance(marker, dict) and marker.get(_ABSENT):
+            self.path.unlink(missing_ok=True)
+            self.backup.unlink()
+            if marker.get("created_dir"):
+                try:
+                    self.dir.rmdir()  # only if empty
+                except OSError:
+                    pass
+        else:
+            self.path.write_text(text, encoding="utf-8")
+            self.backup.unlink()
+
+    def restore(self) -> None:
+        self.recover()
+        for server in self.servers:
+            try:
+                (self.cache_root / server.name).rmdir()  # only if empty
+            except OSError:
+                pass
 _LIMIT_HINTS = ("quota", "rate limit", "resource_exhausted", "429", "usage limit", "limit reached",
                 "weekly limit")
 _TIER_SUFFIX = {"lead": "-high", "mid": "-medium", "simple": "-low", "receptionist": "-low"}
@@ -112,7 +183,16 @@ def build_run_command(req: RunRequest) -> list[str]:
         args += ["--effort", req.effort]
     if req.resume:
         args += ["--conversation", req.resume]
-    return args + _ACCESS[req.access]
+    args += _MODE[req.access]
+    settings: dict[str, Any] = {}
+    if _DENY.get(req.access):
+        settings.setdefault("permissions", {})["deny"] = list(_DENY[req.access])
+    allow = [f"mcp({s.name}/{t})" for s in req.mcp_servers for t in s.tools]
+    if allow and req.access != "full":  # otherwise the MCP call needs approval and is auto-denied
+        settings.setdefault("permissions", {})["allow"] = allow
+    if settings:
+        args += ["--settings", json.dumps(settings)]
+    return args
 
 
 def _tool_input(info: dict[str, Any]) -> dict[str, Any]:
@@ -147,6 +227,10 @@ def parse_stream_line(event: dict[str, Any], state: RunState) -> list[AgentEvent
             info = step.get("tool_info") or {}
             name = info.get("name") or step.get("tool_name") or "?"
             inp = _tool_input(info)
+            if name == "call_mcp_tool" and inp.get("ServerName") and inp.get("ToolName"):
+                # Show the real MCP tool, named like the other providers do.
+                name = f"mcp__{inp['ServerName']}__{inp['ToolName']}"
+                inp = inp.get("Arguments") if isinstance(inp.get("Arguments"), dict) else {}
             if index not in seen:
                 seen.add(index)
                 out.append(AgentEvent(TOOL_CALL, claude._describe_tool(name, inp),
@@ -181,7 +265,7 @@ class AntigravityProvider(Provider):
     name = "antigravity"
     display_name = "Google Antigravity CLI"
     executable = "agy"
-    supports_mcp = False
+    supports_mcp = True  # through a temporary workspace mcp_config.json (WorkspaceMcp)
 
     def __init__(self, runner=None) -> None:
         super().__init__(runner)
@@ -220,5 +304,9 @@ class AntigravityProvider(Provider):
         return Recommendation(pick.id, None)  # the effort is part of the model id
 
     def run(self, request: RunRequest) -> JsonlAgentRun:
+        hooks = {}
+        if request.mcp_servers:
+            mcp = WorkspaceMcp(request.workdir, request.mcp_servers)
+            hooks = {"on_start": mcp.install, "on_finish": mcp.restore}
         return JsonlAgentRun(self.name, build_run_command(request), parse_stream_line,
-                             cwd=request.workdir, timeout=request.timeout)
+                             cwd=request.workdir, timeout=request.timeout, **hooks)
