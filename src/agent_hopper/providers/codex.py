@@ -159,8 +159,10 @@ def parse_exec_line(event: dict[str, Any], state: RunState) -> list[AgentEvent]:
                                   raw=event))
         elif itype == "mcp_tool_call":
             name = f"{item.get('server', '?')}.{item.get('tool', '?')}"
-            out.append(AgentEvent(TOOL_CALL, name, {"name": name, "input": item.get("arguments"),
-                                                     "id": item.get("id")}, raw=event))
+            args = item.get("arguments") if isinstance(item.get("arguments"), dict) else {}
+            from .claude import _describe_tool
+            out.append(AgentEvent(TOOL_CALL, _describe_tool(name, args), {"name": name, "input": args,
+                                                                         "id": item.get("id")}, raw=event))
         elif itype == "web_search":
             out.append(AgentEvent(TOOL_CALL, f"web_search {item.get('query', '')}",
                                   {"name": "web_search", "input": {"query": item.get("query")}}, raw=event))

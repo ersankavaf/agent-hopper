@@ -259,6 +259,9 @@ def run_env(req: RunRequest) -> dict[str, str] | None:
 
 
 def _describe_tool(name: str, tool_input: dict[str, Any]) -> str:
+    if isinstance(tool_input.get("role"), str):  # agent-hopper's delegate / dispatch tools
+        task = " ".join(str(tool_input.get("task", "")).split())
+        return f"{name} → {tool_input['role']}" + (f": {task[:100]}" + ("…" if len(task) > 100 else "") if task else "")
     for key in ("command", "file_path", "path", "pattern", "url", "query"):
         if key in tool_input:
             return f"{name} {tool_input[key]}"

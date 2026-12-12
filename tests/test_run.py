@@ -121,6 +121,12 @@ class CodexRunTests(unittest.TestCase):
         self.assertEqual(res.final_text, "Repo contains docs and sdk.")
         self.assertEqual(res.session_id, "0199a213-81c0")
 
+    def test_delegate_call_shows_the_role(self):
+        events, _ = parse_all(codex.parse_exec_line, [{"type": "item.started", "item": {
+            "id": "i1", "type": "mcp_tool_call", "server": "agent_hopper", "tool": "delegate",
+            "arguments": {"role": "simple", "task": "Make clip.mp4 from the first second of test.mp4"}}}], "codex")
+        self.assertEqual(events[0].text, "agent_hopper.delegate → simple: Make clip.mp4 from the first second of test.mp4")
+
     def test_usage_limit(self):
         events, res = parse_all(codex.parse_exec_line, CODEX_LIMIT, "codex")
         self.assertFalse(res.ok)
