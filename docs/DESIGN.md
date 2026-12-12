@@ -221,6 +221,7 @@ Erişim seviyeleri (gerçek CLI'larla denendi):
 |---|---|---|---|---|---|
 | `claude` | Claude Code | Claude Pro/Max | `/usage` + akış | var | |
 | `codex` | Codex CLI | ChatGPT Plus/Pro | app-server | var | model listesi canlı |
+| `antigravity` | Antigravity CLI (`agy`) | Google hesabı (`agy login`; ücretsiz, AI Pro/Ultra) | `agy usage --json` | var (model adında da) | Lead olursa delege edemez (çalıştırma başına MCP yok) |
 | `qwen` | Qwen Code (`@qwen-code/qwen-code`) | Qwen hesabı (chat.qwen.ai Plus/Pro) ya da Alibaba Coding Plan, `qwen` içinde `/auth` | **yok** | yok | Bedava Qwen OAuth 2026-04-15'te kapandı |
 
 **Qwen Code** (0.29.10 ile kontrol edildi): stream-json çıktısı Claude Code'unkiyle
@@ -246,6 +247,28 @@ Gerçek denemeler (2026-12-12, qwen 0.29.10, OpenRouter üzerinden ücretsiz
 aracının hiç verilmemesi, `workspace-write`'ta shell aracının olmaması, ve Qwen'in
 lead olarak `delegate` aracıyla bir alt işi Claude Haiku'ya verip sonucu kontrol
 etmesi. Qwen4-Max'in kendisi denenmedi (ücretli).
+
+**Antigravity CLI** (agy 1.5.30 ile kontrol edildi; Gemini CLI'ın kişisel hesaplar
+için yerini aldı): Google'ın şartları (bölüm 6) ve SSS'si resmi `agy`'yi headless,
+başka bir aracın alt agent'ı olarak çalıştırmaya **izin veriyor**; OAuth token'larını
+dışarıda kullanmak, agy'yi ham model proxy'si yapmak ve aboneliği paylaşmak yasak.
+agent-hopper sadece resmi programı çalıştırıyor.
+
+- Olaylar: `init`, `step_update` (agent_response metin parçaları birleştirilir,
+  tool adımları), `result` (status SUCCESS/ERROR...).
+- Erişim: `read-only` → `--mode accept-edits` + bu çalıştırmaya özel
+  `--settings '{"permissions":{"deny":["write_file(/)"]}}'` (ayar dosyasına yazılmaz);
+  `workspace-write` → `accept-edits`; `full` → `--dangerously-skip-permissions`.
+  `--mode plan` kullanılmıyor: agent cevap vermek yerine plan yazıp onay istiyor.
+- **Tuzak:** headless modda onay gerektiren bir shell komutu reddedilince agy turu
+  **SUCCESS durumu ama boş cevapla** bitiriyor (uyarı sadece stderr'de). Kısıtlı
+  çalıştırmalarda agent'a shell olmadığı söyleniyor ve boş cevap hata sayılıyor.
+  Gerçek denemede kritik `ls` denediği için cevapsız kalmıştı; düzeltmeden sonra
+  dosya araçlarıyla inceleyip onay verdi.
+- MCP sunucuları sadece kalıcı `mcp_config.json` dosyalarından okunuyor, bu yüzden
+  agy lead olduğunda `delegate` aracını alamıyor; `run` bunu bildirip işi lead'e
+  bırakıyor (`Provider.supports_mcp`). Resepsiyonist, orta/basit, kritik ve yedek
+  olarak sorunsuz.
 
 ## Kota okuma (araştırıldı ve doğrulandı, 2026-12-12)
 

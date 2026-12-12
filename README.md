@@ -10,8 +10,8 @@ kullanan çoklu-agent orkestratörü:
 - Sağlayıcılar plugin: yeni bir servis, agent-hopper'a dokunmadan eklenir.
 
 Desteklenen sağlayıcılar: **Claude Code** (`claude`), **OpenAI Codex CLI** (`codex`),
-**Qwen Code** (`qwen`, Qwen4-Max dahil). Her biri kendi resmi CLI'ı ve kendi
-girişinle çalışır.
+**Qwen Code** (`qwen`, Qwen4-Max dahil), **Google Antigravity CLI** (`agy`, Gemini).
+Her biri kendi resmi CLI'ı ve kendi girişinle çalışır.
 
 Durum: erken aşama. Şu an çalışan: sağlayıcı plugin sistemi, `quota` komutu,
 kurulum dosyası, agent'ı headless çalıştırma, kota eşiğinde otomatik devir,

@@ -127,6 +127,7 @@ class ClaudeProvider(Provider):
     name = "claude"
     display_name = "Claude Code"
     executable = "claude"
+    supports_mcp = True
 
     def list_models(self) -> list[ModelInfo]:
         return list(MODELS)

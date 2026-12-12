@@ -21,6 +21,7 @@ _BUILTINS = {
     "claude": "agent_hopper.providers.claude:ClaudeProvider",
     "codex": "agent_hopper.providers.codex:CodexProvider",
     "qwen": "agent_hopper.providers.qwen:QwenProvider",
+    "antigravity": "agent_hopper.providers.antigravity:AntigravityProvider",
 }
 
 _runtime: dict[str, type[Provider]] = {}

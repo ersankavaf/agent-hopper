@@ -112,8 +112,9 @@ class GeminiProvider(Provider):
 (`McpServer`: name, command, args, env, tools, tool_timeout_s). Lead'in `delegate`
 aracı bu yoldan gelir. Plugin bunları CLI'ının MCP ayarına çevirmeli, izin
 listesi kullanıyorsa `tools`'u listeye eklemeli ve araç zaman aşımını
-`tool_timeout_s`'e çıkarmalı. CLI'ı MCP desteklemiyorsa lead rolünde delege
-edemez, başka her şey çalışır.
+`tool_timeout_s`'e çıkarmalı ve sınıfta `supports_mcp = True` demeli (varsayılan
+`False`). CLI'ı çalıştırma başına MCP desteklemiyorsa lead rolünde delege edemez;
+`run` bunu bildirir, başka her şey çalışır.
 
 **Olay türleri** (her sağlayıcı için aynı): `session`, `message`, `tool_call`,
 `tool_result`, `quota`, `error`, `other`. Orijinal satır `raw`'da saklanır.

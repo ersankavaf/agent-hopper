@@ -189,6 +189,7 @@ class CodexProvider(Provider):
     name = "codex"
     display_name = "OpenAI Codex CLI"
     executable = "codex"
+    supports_mcp = True
 
     def __init__(self, runner=None, *, rpc_factory: Callable[[], Any] | None = None,
                  codex_home: Path | None = None) -> None:

@@ -144,6 +144,7 @@ class QwenProvider(Provider):
     name = "qwen"
     display_name = "Qwen Code"
     executable = "qwen"
+    supports_mcp = True
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():

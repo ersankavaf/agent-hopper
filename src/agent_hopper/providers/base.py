@@ -61,6 +61,9 @@ class Provider(ABC):
     executable: ClassVar[str | None] = None
     #: The plugin API version this provider was written for.
     api_version: ClassVar[int] = API_VERSION
+    #: True when run() passes RunRequest.mcp_servers on to the CLI. Without it a
+    #: lead agent on this provider cannot get agent-hopper's delegate tool.
+    supports_mcp: ClassVar[bool] = False
 
     def __init__(self, runner: Runner | None = None) -> None:
         # All subprocess calls go through the runner so tests can fake them.

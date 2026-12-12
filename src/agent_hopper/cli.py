@@ -338,7 +338,12 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
             _print_event(event)
 
     system, servers = args.system, []
-    if role.name == "lead" and not args.no_delegate and delegate_mod.delegate_roles(cfg):
+    lead_provider = providers.get(role.primary.provider)
+    if (role.name == "lead" and not args.no_delegate and delegate_mod.delegate_roles(cfg)
+            and lead_provider is not None and not lead_provider.supports_mcp):
+        on_notice(f"lead runs on {lead_provider.name}, which cannot load MCP servers per run; "
+                  "it will do every subtask itself")
+    elif role.name == "lead" and not args.no_delegate and delegate_mod.delegate_roles(cfg):
         system = delegate_mod.lead_instructions(cfg) + (f"\n\n{args.system}" if args.system else "")
         servers = [delegate_mod.server_spec(cfg.path, workdir, args.access)]
         on_notice("lead can delegate to: " + ", ".join(delegate_mod.delegate_roles(cfg)))
