@@ -8,10 +8,10 @@ what the critic finds, for at most `critic_rounds` rounds.
 - Configured per role: [roles.<name>] critic = {...}, critic_rounds = N.
 - The critic only reads: it inspects the working directory itself and
   answers {"verdict": "approve" | "revise", "issues": [...]}.
-- The actor gets the issues back. When the agent that did the work was the
-  role's primary, its own session is resumed (it remembers everything);
-  after a handover a fresh prompt carries the task, the last report and the
-  issues instead.
+- The actor gets the issues back. The agent that did the work, primary or
+  fallback, gets its own session resumed (it remembers everything); if
+  another agent has to do the fix, a fresh prompt carries the task, the last
+  report and the issues instead.
 - Both sides run as chains, so preflight quota checks and handover apply.
   The critic keeps its own session across rounds, so it can check whether
   its earlier issues were fixed.
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import AgentSpec, HandoverRules, RoleConfig
-from .handover import ChainResult, HandoverRunner
+from .handover import ChainResult, HandoverRunner, Resume
 from .providers.base import Provider
 
 APPROVE, REVISE = "approve", "revise"
@@ -180,7 +180,7 @@ class ReviewedRunner:
         return HandoverRunner(critic_role, self.rules, self.providers, workdir=self.workdir,
                               access="read-only", timeout=self.critic_timeout, **kwargs)
 
-    def run(self, task: str, *, prompt: str | None = None, resume: str | None = None,
+    def run(self, task: str, *, prompt: str | None = None, resume: "Resume | str | None" = None,
             review: bool = True) -> ReviewedResult:
         chain = self._actor().run(task, prompt=prompt, resume=resume)
         result = ReviewedResult(chain, chains=[chain])
@@ -219,15 +219,16 @@ class ReviewedRunner:
 
             # Send the issues back to the actor.
             last_agent = next((a for a in reversed(result.chain.attempts) if a.result), None)
-            same_session = (last_agent is not None and last_agent.agent == self.role.primary
-                            and last_agent.result.session_id)
-            if same_session:
+            fresh_fix = FRESH_FIX_PROMPT.format(critic=critic.describe(), task=task.strip(),
+                                                report=report, issues=_bullets(issues))
+            if last_agent is not None and last_agent.result.session_id:
+                # Back to the agent that did the work, primary or fallback; if
+                # another one runs instead, it gets the whole picture.
                 fix = FIX_PROMPT.format(critic=critic.describe(), issues=_bullets(issues))
-                chain = self._actor().run(task, prompt=fix, resume=last_agent.result.session_id)
+                chain = self._actor().run(task, prompt=fix, fresh_prompt=fresh_fix,
+                                          resume=(last_agent.agent, last_agent.result.session_id))
             else:
-                fix = FRESH_FIX_PROMPT.format(critic=critic.describe(), task=task.strip(),
-                                              report=report, issues=_bullets(issues))
-                chain = self._actor().run(task, prompt=fix)
+                chain = self._actor().run(task, prompt=fresh_fix)
             result.chain = chain
             result.chains.append(chain)
             if not chain.ok:

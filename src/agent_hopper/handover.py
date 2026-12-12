@@ -36,7 +36,7 @@ from typing import Callable
 from .config import AgentSpec, Config, HandoverRules, RoleConfig
 from .providers.base import Provider
 from .quota import QuotaReport
-from .run import ERROR, MESSAGE, QUOTA, TOOL_CALL, TOOL_RESULT, AgentEvent, RunRequest, RunResult
+from .run import ERROR, MESSAGE, QUOTA, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, RunRequest, RunResult
 
 OK, WRAP_UP, SWITCH = "ok", "wrap_up", "switch"
 HANDOFF_DIR = Path(".agent-hopper") / "handoffs"
@@ -214,6 +214,13 @@ class Handoff:
         return path
 
 
+CONTINUE_ELSEWHERE = """This is a follow-up to earlier work on this role, which {agent} did in a \
+session you cannot see ({why}). Before you carry on, check the current state of the workspace \
+(git status, git diff, the files involved) and any notes in .agent-hopper/handoffs/.
+
+"""
+
+
 def takeover_prompt(task: str, from_agent: str, note: str) -> str:
     return TAKEOVER_PROMPT.format(task=task.strip(), from_agent=from_agent, note=note.strip())
 
@@ -255,18 +262,26 @@ class ChainResult:
 
 EventHook = Callable[[AgentSpec, AgentEvent], None]
 NoticeHook = Callable[[str], None]
+SessionHook = Callable[[AgentSpec, str], None]
+Resume = tuple[AgentSpec, str]  # (the agent whose session it is, session id)
 
 
 class HandoverRunner:
     """Runs one role's task, moving it down the role's fallback list whenever
-    the current agent's quota gets too low."""
+    the current agent's quota gets too low.
+
+    Every run starts again at the top of the list, so once the primary's
+    quota is back it takes the next task, and fallbacks only fill in while
+    it is out."""
 
     def __init__(self, role: RoleConfig, rules: HandoverRules, providers: dict[str, Provider], *,
                  workdir: Path, access: str = "workspace-write", timeout: float | None = None,
                  poll_interval: float = 60.0, wrap_up_timeout: float = 300.0, system_prompt: str | None = None,
                  mcp_servers: list | None = None,
-                 on_event: EventHook | None = None, on_notice: NoticeHook | None = None) -> None:
+                 on_event: EventHook | None = None, on_notice: NoticeHook | None = None,
+                 on_session: SessionHook | None = None) -> None:
         self.role, self.rules, self.providers = role, rules, providers
+        self.on_session = on_session
         self.system_prompt, self.mcp_servers = system_prompt, list(mcp_servers or [])
         self.workdir, self.access, self.timeout = Path(workdir), access, timeout
         self.poll_interval, self.wrap_up_timeout = poll_interval, wrap_up_timeout
@@ -279,12 +294,22 @@ class HandoverRunner:
 
     # -- public -------------------------------------------------------------
 
-    def run(self, task: str, *, prompt: str | None = None, resume: str | None = None) -> ChainResult:
+    def run(self, task: str, *, prompt: str | None = None, resume: Resume | str | None = None,
+            fresh_prompt: str | None = None) -> ChainResult:
         """`task` is the original task (kept in every handoff); `prompt` is what
-        the first agent gets (defaults to the task; differs for --from-handoff)."""
+        the first agent gets (defaults to the task; differs for --from-handoff).
+
+        `resume` continues a session: (agent, session id), or a bare id of the
+        primary's session. It applies only if that agent is the first one that
+        runs; any other agent cannot open it, so it gets `fresh_prompt` (by
+        default `prompt` with a note that someone else did the earlier work)."""
         candidates = [self.role.primary, *self.role.fallbacks]
         chain = ChainResult(ok=False, final=None)
         prompt = prompt or task
+        if isinstance(resume, str):
+            resume = (self.role.primary, resume)
+        skipped: dict[AgentSpec, str] = {}
+        first = True
 
         for index, spec in enumerate(candidates):
             attempt = Attempt(spec)
@@ -292,16 +317,30 @@ class HandoverRunner:
             provider = self.providers.get(spec.provider)
             if provider is None or not provider.can_run:
                 attempt.skipped = f"provider '{spec.provider}' is not available or cannot run agents"
+                skipped.setdefault(spec, attempt.skipped)
                 self.notice(f"skipping {spec.describe()}: {attempt.skipped}")
                 continue
             before = decide(self._read_quota(provider), self.rules)
             if before.level != OK:
                 attempt.skipped = before.reason
+                skipped.setdefault(spec, before.reason)
                 self.notice(f"skipping {spec.describe()}: {before.reason}")
                 continue
 
+            session = None
+            if first and resume is not None:
+                if resume[0] == spec:
+                    session = resume[1]
+                else:
+                    prompt = fresh_prompt or (self._elsewhere(resume[0], spec, skipped) + prompt)
+                    self.notice(f"{self.role.name}: {spec.describe()} cannot open {resume[0].describe()}'s "
+                                "session; starting it fresh with a note")
+            first = False
+            if index > 0 and not chain.handoffs:
+                self.notice(f"{self.role.name}: {self.role.primary.describe()} is out, "
+                            f"so its fallback {spec.describe()} takes this task")
             self.notice(f"{self.role.name}: starting {spec.describe()}" + (f" ({before.reason})" if before.remaining is not None else ""))
-            result, activity, stopped = self._run_one(provider, spec, prompt, resume if index == 0 else None)
+            result, activity, stopped = self._run_one(provider, spec, prompt, session)
             attempt.result, attempt.stopped = result, stopped
             chain.final = result
 
@@ -333,6 +372,16 @@ class HandoverRunner:
         return chain
 
     # -- internals ----------------------------------------------------------
+
+    def _elsewhere(self, owner: AgentSpec, runner: AgentSpec, skipped: dict[AgentSpec, str]) -> str:
+        candidates = [self.role.primary, *self.role.fallbacks]
+        if owner in skipped:
+            why = f"it is not available now: {skipped[owner]}"
+        elif owner in candidates and candidates.index(runner) < candidates.index(owner):
+            why = f"it was standing in for {runner.describe()}, which has quota again"
+        else:
+            why = "that agent is not in this role's list any more"
+        return CONTINUE_ELSEWHERE.format(agent=owner.describe(), why=why)
 
     def _read_quota(self, provider: Provider) -> QuotaReport | None:
         try:
@@ -384,6 +433,8 @@ class HandoverRunner:
             if isinstance(event, AgentEvent):
                 activity.add(event)
                 self.on_event(spec, event)
+                if event.kind == SESSION and event.data.get("session_id") and self.on_session:
+                    self.on_session(spec, event.data["session_id"])
                 if event.kind == QUOTA:
                     last_quota = time.monotonic()
                     check(event.data.get("report"))

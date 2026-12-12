@@ -91,6 +91,28 @@ codex     5h          100%  ##########  12:01 (in 3h 42m)         BLOCKED
 Kota okuma ücretsizdir (model çağrılmaz). `--allow-spend`, ücretsiz yöntem
 çalışmazsa küçük bir model çağrısına izin verir.
 
+## Yedekler: kota dolunca kim devralır
+
+Her rol için istediğin kadar yedek yazabilirsin. Sıra önemlidir: kotası olan ilk agent işi alır.
+
+```toml
+[roles.lead]
+provider = "codex"
+model = "gpt-6.3-astra"
+fallbacks = [
+  { provider = "claude", model = "opus", effort = "high" },
+  { provider = "antigravity", model = "gemini-4-hydrogen-xhigh" },
+]
+```
+
+- **Kota doluyken:** Her yeni iş önce asıl agent'ın (Astra) kotasına bakar. Doluysa iş sıradaki yedeğe (Opus) gider.
+- **Kota açılınca:** Kendiliğinden geri dönülür. Bir sonraki iş yine Astra'dan başlar, ayrıca bir şey yapman gerekmez. O sırada yedekte süren bir iş yarıda kesilmez, yedek o işi bitirir.
+- **İş sırasında kota biterse:** agent durdurulur, bir devir notu yazdırılır ve iş not ile birlikte yedeğe geçer.
+- **Devam etmek:** "Şunu da düzelt" dediğinde işi en son hangi agent yaptıysa (asıl ya da yedek) onun oturumu sürdürülür. O agent artık çalışamıyorsa (kotası bitti ya da asıl agent'ın kotası geri geldi), işi alan agent'a "önceki işi şu agent yaptı, önce dosyaların durumuna bak" notu verilir.
+- **Eleştirmen düzeltmeleri** de işi yapan agent'ın kendi oturumunda yapılır.
+
+Kimin kotasının ne durumda olduğunu `agent-hopper quota` ya da canlı durum satırı gösterir.
+
 ## Kaldığın yerden devam: `agent-hopper -c`
 
 `agent-hopper`'ı kapatıp sonra aynı klasörde `agent-hopper -c` dersen oturum aynen geri gelir:

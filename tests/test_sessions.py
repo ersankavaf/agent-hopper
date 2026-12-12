@@ -41,10 +41,13 @@ class Base(unittest.TestCase):
 class StoreTests(Base):
     def test_agents_and_receptionist(self):
         self.store.set_receptionist("claude", "r1")
-        self.store.set_agent("roles", "lead", provider="codex", agent="codex x", session_id="L1", task="build")
+        lead = cfg().roles["lead"]
+        self.store.set_agent("roles", "lead", provider="codex", agent="codex gpt-6.3-astra", session_id="L1",
+                             task="build")
         self.assertEqual(self.store.receptionist()["session_id"], "r1")
-        self.assertEqual(self.store.resume_for("roles", "lead", "codex"), "L1")
-        self.assertIsNone(self.store.resume_for("roles", "lead", "claude"))  # another CLI cannot resume it
+        self.assertEqual(self.store.resume_for("roles", lead), (lead.primary, "L1"))
+        self.store.set_agent("roles", "lead", provider="codex", agent="codex x", session_id="L2")
+        self.assertIsNone(self.store.resume_for("roles", lead))  # not one of the role's agents any more
         self.store.set_agent("roles", "lead", provider="codex", agent="codex x", session_id=None)
         self.assertIsNone(self.store.agent("roles", "lead"))
 
@@ -90,7 +93,7 @@ class RoleSessionTests(Base):
         [entry] = status.JobBoard(self.workdir).jobs()
         self.assertEqual(entry["state"], "interrupted")
         self.assertEqual(entry["session_id"], "s7")
-        self.assertEqual(self.store.resume_for("roles", "simple", "claude"), "s7")  # resumable
+        self.assertEqual(self.store.resume_for("roles", cfg().roles["simple"])[1], "s7")  # resumable
 
     def test_nothing_new_starts_while_closing(self):
         run_mod.shut_down()
@@ -113,10 +116,32 @@ class ReceptionResumeTests(Base):
         again.dispatch({"role": "simple", "task": "now resize it", "continue": True}, lambda t: None)
         self.assertEqual(simple.requests[0].resume, "s1")
 
+    def test_a_fallback_keeps_its_session_until_the_primary_is_back(self):
+        from tests.test_handover import report
+        text = CFG.replace('model = "gpt-6.3-astra"', 'model = "gpt-6.3-astra"\n'
+                           'fallbacks = [{ provider = "claude", model = "opus", effort = "high" }]')
+        c = config.parse(tomllib.loads(text), path=self.workdir / "agent-hopper.toml")
+        r = reception.Reception(c, self.opts())
+        out, back = report(blocked=True, provider="codex"), report(provider="codex")
+        astra = FakeProvider("codex", [[init("astra-1"), done("astra again", session="astra-1")]],
+                             quotas=[out, out, back])
+        opus = FakeProvider("claude", [[init("opus-1"), done("designed", session="opus-1")],
+                                       [init("opus-1"), done("refined", session="opus-1")]])
+        r.providers = {"codex": astra, "claude": opus}
+        r.dispatch({"role": "lead", "task": "design the walker balance"}, lambda t: None)
+        self.assertEqual(self.store.agent("roles", "lead")["agent"], "claude opus effort=high")
+        r.dispatch({"role": "lead", "task": "also add a stumble", "continue": True}, lambda t: None)
+        self.assertEqual(opus.requests[1].resume, "opus-1")  # Opus goes on in its own session
+        ok, reply = r.dispatch({"role": "lead", "task": "and a get-up animation", "continue": True}, lambda t: None)
+        self.assertIn("astra again", reply)  # Astra's quota is back: it takes over again
+        self.assertIsNone(astra.requests[0].resume)
+        self.assertIn("claude opus effort=high did in a session you cannot see", astra.requests[0].prompt)
+        self.assertEqual(self.store.agent("roles", "lead")["agent"], "codex gpt-6.3-astra")
+
     def test_a_cut_off_job_sent_again_resumes_its_session(self):
         c = cfg(self.workdir / "agent-hopper.toml")
         cut = status.JobBoard(self.workdir).start("simple", "Run sleep 45, then create b.txt")
-        cut.data.update(agent="claude haiku (low)", session_id="cut-1")
+        cut.data.update(agent="claude haiku", session_id="cut-1")
         cut.finish("interrupted")
         r = reception.Reception(c, self.opts())
         simple = FakeProvider("claude", [[init("cut-1"), done("b.txt created", session="cut-1")],
@@ -130,15 +155,15 @@ class ReceptionResumeTests(Base):
 
     def test_a_different_task_does_not_resume_the_cut_off_job(self):
         cut = status.JobBoard(self.workdir).start("simple", "Run sleep 45, then create b.txt")
-        cut.data.update(agent="claude haiku (low)", session_id="cut-1")
+        cut.data.update(agent="claude haiku", session_id="cut-1")
         cut.finish("interrupted")
         from agent_hopper.sessions import cut_off_session
-        self.assertIsNone(cut_off_session(self.workdir, "simple", "Resize intro.mp4 to 720p", "claude",
+        simple = cfg().roles["simple"]
+        self.assertIsNone(cut_off_session(self.workdir, simple, "Resize intro.mp4 to 720p", subtask=False))
+        self.assertIsNone(cut_off_session(self.workdir, cfg().roles["lead"], "Run sleep 45, then create b.txt",
                                           subtask=False))
-        self.assertIsNone(cut_off_session(self.workdir, "simple", "Run sleep 45, then create b.txt", "codex",
-                                          subtask=False))
-        self.assertEqual(cut_off_session(self.workdir, "simple", "Run sleep 45, then create b.txt", "claude",
-                                         subtask=False), "cut-1")
+        self.assertEqual(cut_off_session(self.workdir, simple, "Run sleep 45, then create b.txt", subtask=False),
+                         (simple.primary, "cut-1"))
 
     def test_resume_notes_name_the_cut_off_job(self):
         job = status.JobBoard(self.workdir).start("lead", "stabilise the walker")
@@ -167,7 +192,7 @@ class DelegateResumeTests(Base):
             queue.pop(0)
             run("simple", "something else")
         self.assertEqual([f.requests[0].resume for f in fakes], [None, "sub1", None])
-        self.assertEqual(self.store.resume_for("subtasks", "simple", "claude"), "sub2")
+        self.assertEqual(self.store.resume_for("subtasks", c.roles["simple"])[1], "sub2")
 
     def test_continue_flag_reaches_the_runner(self):
         calls = []

@@ -5,8 +5,9 @@ where the last `agent-hopper` session stopped:
 
     receptionist   the receptionist CLI's own conversation (Claude Code,
                    Codex): reopened with `agent-hopper -c`
-    roles.<role>   the last session of each role's agent (lead, mid,
-                   simple): a dispatch with continue resumes it
+    roles.<role>   the last session of each role (lead, mid, simple) and
+                   which of its agents made it (the primary or a fallback):
+                   a dispatch with continue resumes it
     subtasks.<role>  the last session of each role the lead delegated to:
                    a delegate call with continue resumes it
 
@@ -25,6 +26,8 @@ import os
 import time
 from pathlib import Path
 from typing import Any, Iterator
+
+from .config import AgentSpec, RoleConfig
 
 STATE_FILE = Path(".agent-hopper") / "session.json"
 
@@ -99,11 +102,23 @@ class SessionStore:
             group[role] = {"provider": provider, "agent": agent, "session_id": session_id,
                            "task": (task or old.get("task") or "")[:300], "updated": time.time()}
 
-    def resume_for(self, kind: str, role: str, provider: str) -> str | None:
-        """The session to resume for `role`, if its agent ran on `provider`
-        (a session only continues on the CLI that made it)."""
-        entry = self.agent(kind, role)
-        return entry["session_id"] if entry and entry.get("provider") == provider else None
+    def resume_for(self, kind: str, role: RoleConfig) -> "Resume | None":
+        """The session to resume for `role` and the agent of the role that made
+        it (a session only continues on the CLI that made it)."""
+        entry = self.agent(kind, role.name)
+        spec = role_agent(role, entry.get("agent")) if entry else None
+        return (spec, entry["session_id"]) if spec else None
+
+
+Resume = tuple[AgentSpec, str]  # (the agent that made the session, session id)
+
+
+def role_agent(role: RoleConfig, described: str | None) -> AgentSpec | None:
+    """The role's agent (primary or a fallback) whose describe() is `described`."""
+    for spec in [role.primary, *role.fallbacks]:
+        if spec.describe() == described:
+            return spec
+    return None
 
 
 # ------------------------------------------------------- cut-off jobs
@@ -120,18 +135,19 @@ def _same_task(a: str, b: str) -> bool:
     return a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
 
 
-def cut_off_session(workdir: Path, role: str, task: str, provider: str, *, subtask: bool) -> str | None:
+def cut_off_session(workdir: Path, role: RoleConfig, task: str, *, subtask: bool) -> Resume | None:
     """The session of `role`'s last job if that job was cut off (agent-hopper
     was closed) and `task` is that same job sent again: then the agent
     resumes its own session instead of starting over, even if the caller did
     not ask to continue."""
     from .status import JobBoard
     for job in JobBoard(workdir).jobs():
-        if job.get("role") != role or bool(job.get("parent")) != subtask:
+        if job.get("role") != role.name or bool(job.get("parent")) != subtask:
             continue
         if job.get("state") not in CUT_OFF_STATES or not job.get("session_id"):
             return None
-        if not str(job.get("agent", "")).startswith(provider) or not _same_task(job.get("task", ""), task[:200]):
+        spec = role_agent(role, job.get("session_agent") or job.get("agent"))
+        if spec is None or not _same_task(job.get("task", ""), task[:200]):
             return None
-        return job["session_id"]
+        return spec, job["session_id"]
     return None

@@ -178,6 +178,54 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNotNone(chain.attempts[0].skipped)
         self.assertEqual(b.requests[0].prompt, "task")  # nothing to hand over
 
+    def test_fallbacks_fill_in_until_the_primary_has_quota_again(self):
+        # a is out for the first task, so b takes it; the next task goes to a again.
+        a = FakeProvider("a", [[init("sa"), done("a is back")]],
+                         quotas=[report(blocked=True, provider="a"), report(blocked=True, provider="a"),
+                                 report(provider="a")])
+        b = FakeProvider("b", [[init("sb"), done("b one")], [init("sb2"), done("b two")]])
+        c = FakeProvider("c", [])
+        runner = self.runner({"a": a, "b": b, "c": c}, ["a", "b", "c"])
+        self.assertEqual(runner.run("one").final_text, "b one")
+        self.assertEqual(runner.run("two").final_text, "b two")
+        self.assertEqual(runner.run("three").final_text, "a is back")
+        self.assertEqual((len(a.requests), len(b.requests), c.requests), (1, 2, []))
+        self.assertTrue(any("its fallback b" in n for n in self.notices))
+
+    def test_any_fallback_in_the_list_can_take_over(self):
+        out = [report(blocked=True, provider=n) for n in "ab"]
+        a, b = FakeProvider("a", [], quotas=[out[0]]), FakeProvider("b", [], quotas=[out[1]])
+        c = FakeProvider("c", [[init(), done("third in line")]])
+        chain = self.runner({"a": a, "b": b, "c": c}, ["a", "b", "c"]).run("task")
+        self.assertEqual(chain.final_text, "third in line")
+
+    def test_a_follow_up_resumes_the_fallback_that_did_the_work(self):
+        a = FakeProvider("a", [], quotas=[report(blocked=True, provider="a")])
+        b = FakeProvider("b", [[init("sb"), done("fixed")]])
+        sessions = []
+        runner = self.runner({"a": a, "b": b}, ["a", "b"], on_session=lambda spec, sid: sessions.append((spec, sid)))
+        chain = runner.run("fix it too", resume=(AgentSpec("b", "m", "low"), "sb"))
+        self.assertTrue(chain.ok)
+        self.assertEqual((b.requests[0].resume, b.requests[0].prompt), ("sb", "fix it too"))
+        self.assertEqual(sessions, [(AgentSpec("b", "m", "low"), "sb")])
+
+    def test_another_agent_gets_a_note_instead_of_the_session(self):
+        # b did the earlier work; a has quota again and cannot open b's session.
+        a = FakeProvider("a", [[init("sa"), done("ok")]])
+        b = FakeProvider("b", [])
+        chain = self.runner({"a": a, "b": b}, ["a", "b"]).run("fix it too", resume=(AgentSpec("b", "m", "low"), "sb"))
+        self.assertTrue(chain.ok)
+        self.assertIsNone(a.requests[0].resume)
+        self.assertIn("b m effort=low did in a session you cannot see", a.requests[0].prompt)
+        self.assertIn("has quota again", a.requests[0].prompt)
+        self.assertTrue(a.requests[0].prompt.endswith("fix it too"))
+        # and the other way round: the session's owner is out of quota
+        a2 = FakeProvider("a", [], quotas=[report(blocked=True, provider="a")])
+        b2 = FakeProvider("b", [[init("sb"), done("ok")]])
+        self.runner({"a": a2, "b": b2}, ["a", "b"]).run("go on", resume="sa")
+        self.assertIsNone(b2.requests[0].resume)
+        self.assertIn("it is not available now", b2.requests[0].prompt)
+
     def test_exhausted_at_the_end_hands_over(self):
         a = FakeProvider("a", [[init(), done("Claude usage limit reached.", ok=False)]])
         b = FakeProvider("b", [[init(), done("ok")]])

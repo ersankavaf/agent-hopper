@@ -165,9 +165,9 @@ class Reception:
         role_name, task = args.get("role"), (args.get("task") or "").strip()
         if role_name not in work_roles(self.cfg) or not task:
             return False, f"role must be one of {work_roles(self.cfg)} and task must not be empty"
-        primary = self.cfg.roles[role_name].primary
-        resume = self.store.resume_for("roles", role_name, primary.provider) if args.get("continue") else None
-        cut = cut_off_session(self.opts.workdir, role_name, task, primary.provider, subtask=False)
+        rc = self.cfg.roles[role_name]
+        resume = self.store.resume_for("roles", rc) if args.get("continue") else None
+        cut = cut_off_session(self.opts.workdir, rc, task, subtask=False)
         prompt = None
         if cut and (resume is None or resume == cut):  # the cut-off job sent again: pick it up where it stopped
             resume, prompt = cut, RESUME_NOTE + task

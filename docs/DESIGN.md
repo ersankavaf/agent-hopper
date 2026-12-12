@@ -66,7 +66,8 @@ critic_rounds = 2
   ne yapabildiği (örn. "shell komutu çalıştırabilir") söylenir. `full` için
   `config check` uyarı verir. Örnek: ffmpeg için sadece `simple` rolüne `full`.
 - Eşikler **kalan** kota olarak yazılır ("%5 kala"), çünkü kullanıcı öyle düşünüyor.
-- `fallbacks` sıralıdır: devirde kotası olan ilk yedek seçilir.
+- `fallbacks` sıralıdır ve sayısı sınırsızdır: kotası olan ilk aday seçilir. Her iş
+  listenin başından başlar, yani asıl agent'ın kotası açılınca sonraki iş ona döner.
 - İki aşamalı kontrol: `parse` dosyanın şeklini (yazım hataları, bilinmeyen
   anahtarlar), `validate` içeriğini kontrol eder. İçerik kontrolünü plugin'ler
   yapar (`check_agent`): desteklenmeyen effort hata, bilinmeyen model uyarı
@@ -124,8 +125,10 @@ alamıyorsa varsayılan olarak bu açılır.
 - Hafıza iki katmanlı: resepsiyonistin kendi oturumu her mesajda devam ettirilir, ve
   prompt'a son işlerin/cevapların kısa bir kaydı eklenir (oturum devamı olmayan
   sağlayıcılarda da çalışsın diye).
-- `continue: true` olduğunda o rolün son işini yapan primary agent'ın oturumu
-  devam ettirilir (örn. "bir de 720p yap").
+- `continue: true` olduğunda o rolün son işini yapan agent'ın (primary ya da yedek)
+  oturumu devam ettirilir (örn. "bir de 720p yap"). O agent şimdi çalışamıyorsa
+  işi alan agent'a, önceki işi kimin yaptığını ve önce çalışma alanına bakmasını
+  söyleyen bir not verilir.
 - İşler `run` ile aynı yolu kullanır (`orchestrator.run_role`): delege, rol başına erişim,
   devir, kritik. Agent'ın son cevabı ayrı bir mesaj olarak gelmezse sonuçtan yazdırılır.
 - Komutlar: `/team`, `/quota`, `/role`, `/access` (sohbet için üst sınır), `/clear`, `/help`,
@@ -172,9 +175,9 @@ aktör işi yapar ──▶ kritik inceler (salt okunur) ──▶ approve: bitt
 - Kritik dosyalara kendisi bakar (aktörün raporuna güvenmez) ve sadece JSON
   döner: `{"verdict": "approve" | "revise", "issues": [...]}`. Stil önerisi ya da
   istenmeyen ekstra istemesi yasak; sadece gerçek sorunlar.
-- Sorunlar aktöre geri gider. İşi yapan rolün primary agent'ıysa **kendi oturumu
-  devam ettirilir** (her şeyi hatırlar); devirden sonra başka bir agent'ın işini
-  düzeltiyorsa görev, son rapor ve sorunlar tek bir taze prompt'ta verilir.
+- Sorunlar aktöre geri gider. İşi yapan agent'ın (primary ya da yedek) **kendi
+  oturumu devam ettirilir** (her şeyi hatırlar); düzeltmeyi başka bir agent
+  yapıyorsa görev, son rapor ve sorunlar tek bir taze prompt'ta verilir.
 - Kritik turlar arasında kendi oturumunu korur, böylece ilk turda bulduğu
   sorunların gerçekten düzeltilip düzeltilmediğini kontrol eder.
 - İki taraf da zincir olarak çalışır: kota ön kontrolü ve devir geçerli.
@@ -201,6 +204,7 @@ en dolusuna bakılarak:
 | `≤ switch_remaining` ya da limit doldu | not isteyecek kota yok: not, agent'ın yaptıklarından (araç çağrıları, yazdığı dosyalar, son mesajı) **mekanik** olarak çıkarılır |
 
 - **Başlamadan kontrol:** Toparlama bölgesindeki bir agent hiç başlatılmaz, sıradakine geçilir.
+  Bu kontrol her işte yapılır, bu yüzden kotası açılan asıl agent bir sonraki işi alır.
 - **Kota kaynağı:** Akıştaki `quota` olayları (Claude, ücretsiz) ya da akıtmayan
   sağlayıcılar için `--quota-poll` aralığında `read_quota()` (Codex, ücretsiz).
 - **Kota dışı hata devretmez:** Gerçek bir hata başka bir agent'a geçmekle çözülmez.

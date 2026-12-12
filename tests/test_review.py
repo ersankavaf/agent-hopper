@@ -91,7 +91,20 @@ class LoopTests(unittest.TestCase):
         res = self.run_loop(actor, critic, fallback=backup)
         self.assertTrue(res.approved)
         fix = backup.requests[1]
-        self.assertIsNone(fix.resume)  # b was not the primary, so no resume
+        self.assertEqual(fix.resume, "sb")  # the fallback did the work, so it fixes it in its own session
+        self.assertIn("missing tests", fix.prompt)
+
+    def test_a_fix_on_another_agent_gets_full_context(self):
+        # The fallback b did the work, then a's quota came back: a cannot open
+        # b's session, so it gets the task, the report and the issues.
+        actor = FakeProvider("a", [[init("sa"), done("v2 by a", session="sa")]],
+                             quotas=[report(blocked=True, provider="a"), report(provider="a")])
+        backup = FakeProvider("b", [[init("sb"), done("v1 by b", session="sb")]])
+        critic = FakeProvider("c", [verdict("revise", "missing tests"), verdict("approve")])
+        res = self.run_loop(actor, critic, fallback=backup)
+        self.assertTrue(res.approved)
+        fix = actor.requests[0]
+        self.assertIsNone(fix.resume)
         for text in ("Write a.py", "v1 by b", "missing tests"):
             self.assertIn(text, fix.prompt)
 

@@ -16,14 +16,14 @@ import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, TextIO
+from typing import Any, Callable, TextIO
 
 from . import config as config_mod
 from . import display, orchestrator
 from .config import Config
-from .handover import HandoverRunner
+from .handover import HandoverRunner, Resume
 from .providers.base import Provider
-from .sessions import SessionStore
+from .sessions import SessionStore, role_agent
 
 WORK_ROLES = ("lead", "mid", "simple")
 HISTORY_LIMIT = 8  # jobs and replies kept in the receptionist's prompt
@@ -108,7 +108,9 @@ def team_lines(cfg: Config) -> str:
 class ChatState:
     history: list[str] = field(default_factory=list)
     receptionist_session: str | None = None
-    role_sessions: dict[str, str] = field(default_factory=dict)  # role -> primary agent's session
+    # role -> [agent (describe()), session id] of the agent that did its last work
+    # (a bare id, from older versions, is the primary's)
+    role_sessions: dict[str, Any] = field(default_factory=dict)
     last_role: str | None = None
     forced_role: str | None = None
     access: str | None = None
@@ -144,6 +146,15 @@ class Chat:
             if key in saved:
                 setattr(self.state, key, saved[key])
         return True
+
+    def _role_session(self, role_name: str) -> "Resume | None":
+        saved, role = self.state.role_sessions.get(role_name), self.cfg.roles[role_name]
+        if isinstance(saved, str):
+            return role.primary, saved
+        if isinstance(saved, list) and len(saved) == 2:
+            spec = role_agent(role, saved[0])
+            return (spec, saved[1]) if spec else None
+        return None
 
     # ---------------------------------------------------------------- output
 
@@ -338,9 +349,9 @@ class Chat:
     # -------------------------------------------------------------------- jobs
 
     def _run_job(self, role_name: str, task: str, *, continue_previous: bool, user: str) -> None:
-        resume = self.state.role_sessions.get(role_name) if continue_previous else None
+        resume = self._role_session(role_name) if continue_previous else None
         if continue_previous and resume:
-            self._notice(f"continuing {role_name}'s previous session")
+            self._notice(f"continuing {role_name}'s previous session ({resume[0].describe()})")
         opts = orchestrator.RunOptions(**{**self.opts.__dict__, "access": self.state.access})
         self._printed_message = False
         try:
@@ -348,10 +359,9 @@ class Chat:
                                                    on_event=self._event, on_notice=self._notice, resume=resume)
         except KeyboardInterrupt:
             self._notice(f"stopped {role_name}")
-            primary = self.cfg.roles[role_name].primary
-            cut = self.store.resume_for("roles", role_name, primary.provider)  # recorded mid-run
+            cut = self.store.resume_for("roles", self.cfg.roles[role_name])  # recorded mid-run
             if cut:
-                self.state.role_sessions[role_name] = cut
+                self.state.role_sessions[role_name] = [cut[0].describe(), cut[1]]
             self._remember(f"user: {user}\njob → {role_name}: stopped by the user\ntask: {task[:400]}")
             return
         if not self._printed_message and reviewed.final_text.strip():
@@ -361,9 +371,9 @@ class Chat:
         display.finish(line, chain.ok, chain.out_of_quota, self.err)
         if not chain.ok and chain.final and chain.final.error and not chain.out_of_quota:
             display.error(chain.final.error, self.err)
-        session = orchestrator.last_session(role, reviewed)
+        session = orchestrator.last_session(reviewed)
         if session:
-            self.state.role_sessions[role_name] = session
+            self.state.role_sessions[role_name] = [session[0].describe(), session[1]]
         else:
             self.state.role_sessions.pop(role_name, None)
         self.state.last_role = role_name

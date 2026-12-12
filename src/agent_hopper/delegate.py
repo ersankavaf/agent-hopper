@@ -24,7 +24,7 @@ from . import config as config_mod
 from . import mcpserver
 from . import status as status_mod
 from . import run as run_mod
-from .run import ERROR, MESSAGE, SESSION, TOOL_CALL, McpServer
+from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
 from .sessions import RESUME_NOTE, SessionStore, cut_off_session
 
 # Set in the environment of every agent a subtask runs. A delegate server
@@ -144,13 +144,14 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
 
             def on_event(spec, event):
                 job.update(agent=spec.describe(), step=status_mod.step_text(event))
-                if event.kind == SESSION and spec == rc.primary and event.data.get("session_id"):
-                    job.data["session_id"] = event.data["session_id"]
-                    store.set_agent("subtasks", role, provider=spec.provider, agent=spec.describe(),
-                                    session_id=event.data["session_id"], task=task)
                 if event.kind in (TOOL_CALL, MESSAGE, ERROR):
                     log.write(f"[{spec.describe()}] {event.kind}: {event.text[:500]}\n")
                     log.flush()
+
+            def on_session(spec, session_id):
+                job.data["session_id"], job.data["session_agent"] = session_id, spec.describe()
+                store.set_agent("subtasks", role, provider=spec.provider, agent=spec.describe(),
+                                session_id=session_id, task=task)
 
             def on_notice(text):
                 job.update(step=status_mod.notice_step(text))
@@ -160,15 +161,15 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
             access = config_mod.effective_access(rc.access, max_access)
             log.write(f"» {role} access: {access}\n")
             runner = ReviewedRunner(rc, cfg.handover, providers, workdir=workdir, access=access,
-                                    on_event=on_event, on_notice=on_notice)
-            resume = store.resume_for("subtasks", role, rc.primary.provider) if continue_previous else None
+                                    on_event=on_event, on_notice=on_notice, on_session=on_session)
+            resume = store.resume_for("subtasks", rc) if continue_previous else None
             prompt = None
-            cut = cut_off_session(workdir, role, task, rc.primary.provider, subtask=True)
+            cut = cut_off_session(workdir, rc, task, subtask=True)
             if cut and (resume is None or resume == cut):  # the cut-off subtask sent again
                 resume, prompt = cut, RESUME_NOTE + task
             if continue_previous or prompt:
                 log.write(f"» continuing {role}'s {'cut-off subtask' if prompt else 'previous session'}: "
-                          f"{resume or 'none recorded, starting fresh'}\n")
+                          f"{_describe(resume) or 'none recorded, starting fresh'}\n")
             try:
                 reviewed = runner.run(task, prompt=prompt, resume=resume)
             except BaseException:
@@ -178,8 +179,7 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
         from . import orchestrator
         job.finish(orchestrator.finish_state(chain))
         if not run_mod.SHUTDOWN.is_set():
-            store.set_agent("subtasks", role, provider=rc.primary.provider, agent=rc.primary.describe(),
-                            session_id=orchestrator.last_session(rc, reviewed))
+            orchestrator.remember(store, "subtasks", role, orchestrator.last_session(reviewed))
         used = list(dict.fromkeys(a.agent.describe() for c in reviewed.chains for a in c.attempts if a.result))
         head = (f"{role} subtask {'finished' if chain.ok else 'FAILED'}"
                 f" (agent: {', '.join(used) or 'none'}; log: {log_path})")
@@ -195,6 +195,10 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
         return chain.ok, f"{head}\n\n{body}"
 
     return run_subtask
+
+
+def _describe(resume) -> str | None:
+    return f"{resume[0].describe()} session {resume[1]}" if resume else None
 
 
 def serve(cfg: config_mod.Config, run_subtask: SubtaskRunner, *, stdin: TextIO = sys.stdin,
