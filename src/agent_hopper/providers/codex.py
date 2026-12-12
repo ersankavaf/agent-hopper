@@ -20,6 +20,8 @@ from typing import Any, Callable
 from .. import __version__
 from ..proc import JsonRpcError, JsonRpcStdioClient
 from ..quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow, clamp_fraction, from_epoch
+from ..run import (ERROR, MESSAGE, OTHER, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun, RunRequest,
+                   RunState, shorten)
 from .base import AgentCheck, ModelInfo, Provider, Recommendation
 
 _KNOWN_WINDOWS = {300: (FIVE_HOUR, "5h"), 10080: (WEEKLY, "weekly")}
@@ -88,6 +90,84 @@ def _recommend(models: list[ModelInfo], tier: str) -> Recommendation | None:
     return Recommendation(pick.id, effort)
 
 
+# request.access -> Codex sandbox. `codex exec` never prompts for approval;
+# commands the sandbox does not allow simply fail.
+_SANDBOX = {"read-only": "read-only", "workspace-write": "workspace-write", "full": "danger-full-access"}
+
+
+def build_run_command(req: RunRequest) -> list[str]:
+    args = ["codex", "exec", "--json", "--skip-git-repo-check", "--cd", str(req.workdir),
+            "--sandbox", _SANDBOX[req.access]]
+    if req.model:
+        args += ["--model", req.model]
+    if req.effort:
+        args += ["-c", f'model_reasoning_effort="{req.effort}"']
+    prompt = req.prompt
+    if req.system_prompt:  # codex exec has no system-prompt flag
+        prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
+    if prompt.startswith("-"):  # would be read as a flag ("-" alone means stdin)
+        prompt = " " + prompt
+    if req.resume:
+        args += ["resume", req.resume]  # global flags must come before `resume`
+    return args + [prompt]
+
+
+def parse_exec_line(event: dict[str, Any], state: RunState) -> list[AgentEvent]:
+    res, kind, out = state.result, event.get("type"), []
+    item = event.get("item") or {}
+    itype = item.get("type")
+    if kind == "thread.started":
+        res.session_id = event.get("thread_id")
+        out.append(AgentEvent(SESSION, data={"session_id": res.session_id}, raw=event))
+    elif kind == "item.started":
+        if itype == "command_execution":
+            out.append(AgentEvent(TOOL_CALL, f"shell {item.get('command', '')}",
+                                  {"name": "shell", "input": {"command": item.get("command")}, "id": item.get("id")},
+                                  raw=event))
+        elif itype == "mcp_tool_call":
+            name = f"{item.get('server', '?')}.{item.get('tool', '?')}"
+            out.append(AgentEvent(TOOL_CALL, name, {"name": name, "input": item.get("arguments"),
+                                                     "id": item.get("id")}, raw=event))
+        elif itype == "web_search":
+            out.append(AgentEvent(TOOL_CALL, f"web_search {item.get('query', '')}",
+                                  {"name": "web_search", "input": {"query": item.get("query")}}, raw=event))
+    elif kind == "item.completed":
+        if itype == "agent_message":
+            res.final_text = item.get("text") or ""
+            out.append(AgentEvent(MESSAGE, res.final_text, raw=event))
+        elif itype == "command_execution":
+            code = item.get("exit_code")
+            out.append(AgentEvent(TOOL_RESULT, shorten(item.get("aggregated_output") or ""),
+                                  {"id": item.get("id"), "ok": code == 0, "exit_code": code}, raw=event))
+        elif itype == "file_change":
+            changes = item.get("changes") or []
+            text = ", ".join(f"{c.get('kind', 'change')} {c.get('path', '?')}" for c in changes)
+            out.append(AgentEvent(TOOL_RESULT, text, {"id": item.get("id"), "name": "file_change",
+                                                      "ok": item.get("status") != "failed", "changes": changes},
+                                  raw=event))
+        elif itype == "mcp_tool_call":
+            out.append(AgentEvent(TOOL_RESULT, shorten(json.dumps(item.get("result"))[:2000]),
+                                  {"id": item.get("id"), "ok": item.get("status") != "failed"}, raw=event))
+        elif itype == "error":
+            out.append(AgentEvent(OTHER, item.get("message", ""), {"warning": True}, raw=event))
+    elif kind == "turn.completed":
+        state.finished = True
+        res.ok = res.error is None
+        res.usage = event.get("usage") or {}
+    elif kind in ("turn.failed", "error"):
+        message = (event.get("error") or {}).get("message") if kind == "turn.failed" else event.get("message")
+        message = message or kind
+        if is_usage_limit_error({"type": "error", "message": message}):
+            res.quota_exhausted = True
+        if kind == "turn.failed":
+            state.finished = True
+        res.ok = False
+        if message != res.error:  # Codex repeats the error in turn.failed
+            out.append(AgentEvent(ERROR, message, raw=event))
+        res.error = res.error or message
+    return out
+
+
 def _codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
@@ -137,6 +217,10 @@ class CodexProvider(Provider):
                                             f"(choose: {', '.join(hidden.efforts)})")]
             return []
         return super().check_agent(model, effort)
+
+    def run(self, request: RunRequest) -> JsonlAgentRun:
+        return JsonlAgentRun(self.name, build_run_command(request), parse_exec_line,
+                             cwd=request.workdir, timeout=request.timeout)
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():

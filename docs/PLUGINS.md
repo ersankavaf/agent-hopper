@@ -76,10 +76,56 @@ sihirbaz model önermez ve her model adı kabul edilir.
 Model listesi CLI'dan canlı okunabiliyorsa oradan oku (Codex `codex debug models`
 ile yapıyor); okunamıyorsa statik liste ver (Claude bunu yapıyor).
 
+## Agent çalıştırmak: `run(request)`
+
+`run`, bir agent'ı headless başlatır ve olay akışı döndürür. Plugin sadece iki
+şey yazar: CLI komutunu kuran bir fonksiyon ve CLI'ın her JSON satırını ortak
+olaylara çeviren bir parser. Süreç yönetimini (akış, timeout, iptal) ortak
+`JsonlAgentRun` yapar.
+
+```python
+from agent_hopper.run import JsonlAgentRun, RunRequest, RunState, AgentEvent, MESSAGE, SESSION
+
+def build_command(req: RunRequest) -> list[str]:
+    return ["gemini", "--json", "--model", req.model or "default", req.prompt]
+
+def parse_line(event: dict, state: RunState) -> list[AgentEvent]:
+    if event.get("type") == "text":
+        state.result.final_text = event["text"]
+        return [AgentEvent(MESSAGE, event["text"])]
+    if event.get("type") == "done":
+        state.finished = True
+        state.result.ok = True
+    return []
+
+class GeminiProvider(Provider):
+    ...
+    def run(self, request):
+        return JsonlAgentRun(self.name, build_command(request), parse_line,
+                             cwd=request.workdir, timeout=request.timeout)
+```
+
+**`RunRequest`**: `prompt`, `workdir`, `model`, `effort`, `access`, `resume`
+(sağlayıcının oturum id'si), `system_prompt`, `timeout`.
+
+**Olay türleri** (her sağlayıcı için aynı): `session`, `message`, `tool_call`,
+`tool_result`, `quota`, `error`, `other`. Orijinal satır `raw`'da saklanır.
+
+**`RunResult`** (akış bitince `run.result`): `ok`, `final_text`, `session_id`,
+`quota_exhausted`, `error`, `usage`, `quota`, `exit_code`, `duration_s`.
+
+**Kurallar:**
+- **`access` en sıkı bayraklarla uygulanmalı**: `read-only` (sadece okuma),
+  `workspace-write` (çalışma klasörüne yazma), `full` (her şey). İzin verilmeyen
+  her şey reddedilmeli; headless agent kullanıcıya soru soramaz.
+- Kota bitince `result.quota_exhausted = True` yap. Devir buna bakarak tetiklenir.
+- Akışta kota bilgisi varsa `state.saw_quota(report)` çağır; böylece kota
+  ücretsiz güncellenir.
+- Parser CLI'ın kendi "bitti" olayını görünce `state.finished = True` yapmalı;
+  yoksa süreç çıkış koduna göre hata sayılır.
+
 ## Yol haritası: sözleşmeye eklenecekler
 
 | Metot | Ne için |
 |---|---|
-| `run(task, model, effort, workdir)` | Bir agent'ı headless çalıştırmak, olay akışı döndürmek |
-| `quota_from_event(event)` | Çalışırken akan olaylardan kotayı ücretsiz güncellemek |
-| `resume(handoff)` | Devir paketinden işe devam etmek |
+| `resume(handoff)` | Başka bir sağlayıcının devir paketinden işe devam etmek |

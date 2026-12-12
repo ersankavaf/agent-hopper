@@ -1,7 +1,8 @@
 # agent-hopper — Tasarım taslağı
 
 > Durum: erken aşama. Çalışanlar: sağlayıcı plugin sistemi, `quota` komutu,
-> kurulum dosyası (`init`, `config`). Ajanları çalıştırma henüz yok.
+> kurulum dosyası (`init`, `config`), tek bir agent'ı headless çalıştırma (`run`).
+> Henüz yok: resepsiyonist yönlendirmesi, iş bölme, aktör–kritik döngüsü, otomatik devir.
 
 ## Amaç
 
@@ -122,6 +123,33 @@ Orkestratörün geri kalanı (resepsiyonist, seviyeler, aktör–kritik, devir)
 yalnızca `Provider` sözleşmesini ve `QuotaReport`'u bilir; hangi sağlayıcı
 olduğunu bilmez. Sözleşme ileride `run`, `models`, `resume` gibi isteğe bağlı
 metotlarla büyür.
+
+## Agent çalıştırma (`run`)
+
+Her sağlayıcı `RunRequest`'i kendi CLI'ının headless komutuna çevirir ve JSONL
+çıktısını ortak olaylara (`session`, `message`, `tool_call`, `tool_result`,
+`quota`, `error`) dönüştürür. Sonuç `RunResult`'ta: son mesaj, oturum id'si,
+kullanım, ve **`quota_exhausted`**. Devir mekanizması bu bayrağa ve akan
+`quota` olaylarına bakacak.
+
+Erişim seviyeleri (gerçek CLI'larla denendi):
+
+| `access` | Claude Code | Codex |
+|---|---|---|
+| `read-only` | `--permission-mode dontAsk --allowedTools "Read Grep Glob"` | `--sandbox read-only` |
+| `workspace-write` | `dontAsk` + `Read Grep Glob Edit Write NotebookEdit` | `--sandbox workspace-write` |
+| `full` | `--permission-mode bypassPermissions` | `--sandbox danger-full-access` |
+
+- `dontAsk`, izin listesinde olmayan her aracı reddeder; headless agent asla
+  soru sorarak takılmaz.
+- **Fark:** Codex `workspace-write`'ta shell komutlarını sandbox içinde çalıştırır;
+  Claude Code'da bunun karşılığı yok, bu yüzden Claude `workspace-write`'ta
+  dosya yazabilir ama **shell çalıştıramaz** (test koşturmak için `full` gerekir).
+  İleride Claude'un kendi sandbox ayarlarıyla kapatılabilir.
+- Devam: Claude `--resume <session_id>`, Codex `codex exec ... resume <thread_id>`.
+  Bu sadece **aynı** sağlayıcı içinde çalışır; sağlayıcılar arası devir için
+  HANDOFF paketi gerekir.
+- Codex'te sistem prompt'u bayrağı yok; ek talimat prompt'un başına eklenir.
 
 ## Kota okuma (araştırıldı ve doğrulandı, 2026-12-12)
 

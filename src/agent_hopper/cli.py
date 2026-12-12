@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import __version__, registry, wizard
 from . import config as config_mod
+from . import run as run_mod
 from .quota import QuotaReport
 
 
@@ -184,6 +185,94 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 1 if any(i.level == "error" for i in issues) else 0
 
 
+EXIT_QUOTA = 3  # `run` exit code when the provider's quota ran out
+
+
+def _agent_for_run(args: argparse.Namespace) -> config_mod.AgentSpec:
+    """--provider/--model/--effort win; otherwise the role's primary from the config."""
+    if args.provider:
+        return config_mod.AgentSpec(args.provider, args.model, args.effort)
+    cfg = _load_config(args)
+    if cfg is None:
+        raise SystemExit("error: no config found; pass --provider or create one with: agent-hopper init")
+    role = cfg.roles.get(args.role)
+    if role is None:
+        raise SystemExit(f"error: the config has no [roles.{args.role}]")
+    spec = role.primary
+    return config_mod.AgentSpec(spec.provider, args.model or spec.model, args.effort or spec.effort)
+
+
+def _print_event(event: run_mod.AgentEvent) -> None:
+    if event.kind == run_mod.SESSION:
+        print(f"· session {event.data.get('session_id')}" +
+              (f" ({event.data['model']})" if event.data.get("model") else ""), file=sys.stderr)
+    elif event.kind == run_mod.TOOL_CALL:
+        print(f"→ {event.text[:200]}", file=sys.stderr)
+    elif event.kind == run_mod.TOOL_RESULT:
+        mark = "✓" if event.data.get("ok", True) else "✗"
+        first = event.text.strip().splitlines()[0][:160] if event.text.strip() else ""
+        print(f"  {mark} {first}", file=sys.stderr)
+    elif event.kind == run_mod.QUOTA:
+        rep = event.data["report"]
+        windows = ", ".join(f"{w.label} {w.used:.0%}" for w in rep.windows)
+        print(f"· quota {windows}" + (" BLOCKED" if rep.blocked else ""), file=sys.stderr)
+    elif event.kind == run_mod.ERROR:
+        print(f"! {event.text}", file=sys.stderr)
+    elif event.kind == run_mod.MESSAGE:
+        print(event.text)
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    spec = _agent_for_run(args)
+    try:
+        provider = registry.get(spec.provider)()
+    except registry.ProviderLoadError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not provider.can_run:
+        print(f"error: provider '{provider.name}' cannot run agents yet", file=sys.stderr)
+        return 2
+    problems = [c for c in provider.check_agent(spec.model, spec.effort) if c.level == "error"]
+    if problems:
+        for c in problems:
+            print(f"error: {c.message}", file=sys.stderr)
+        return 2
+
+    prompt = args.prompt if args.prompt != "-" else sys.stdin.read()
+    request = run_mod.RunRequest(prompt=prompt, workdir=Path(args.cwd or "."), model=spec.model,
+                                 effort=spec.effort, access=args.access, resume=args.resume,
+                                 system_prompt=args.system, timeout=args.timeout)
+    if not args.json:
+        print(f"· {spec.describe()} access={args.access} in {request.workdir.resolve()}", file=sys.stderr)
+    agent_run = provider.run(request)
+    errors_shown: set[str] = set()
+    try:
+        for event in agent_run:
+            if event.kind == run_mod.ERROR:
+                errors_shown.add(event.text)
+            if args.json:
+                print(json.dumps({"event": event.to_dict()}), flush=True)
+            else:
+                _print_event(event)
+    except KeyboardInterrupt:
+        agent_run.cancel()
+        print("\ncancelled", file=sys.stderr)
+        return 130
+
+    result = agent_run.result
+    if args.json:
+        print(json.dumps({"result": result.to_dict()}), flush=True)
+    else:
+        status = "done" if result.ok else ("QUOTA EXHAUSTED" if result.quota_exhausted else "failed")
+        extra = f", session {result.session_id}" if result.session_id else ""
+        print(f"· {status} in {result.duration_s:.0f}s{extra}", file=sys.stderr)
+        if not result.ok and result.error and result.error not in errors_shown:
+            print(f"! {result.error}", file=sys.stderr)
+    if result.ok:
+        return 0
+    return EXIT_QUOTA if result.quota_exhausted else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-hopper", description=__doc__)
     parser.add_argument("--version", action="version", version=f"agent-hopper {__version__}")
@@ -198,6 +287,22 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--user", action="store_true", help=f"write the per-user file {config_mod.USER_CONFIG}")
     i.add_argument("--force", action="store_true", help="overwrite an existing file")
     i.set_defaults(func=cmd_init)
+
+    r = sub.add_parser("run", help="run one agent headless and stream what it does")
+    r.add_argument("prompt", help="the task; '-' reads it from stdin")
+    r.add_argument("--role", default="lead", choices=list(config_mod.ROLES),
+                   help="use this role's agent from the config (default: lead)")
+    r.add_argument("--provider", help="run this provider directly instead of a configured role")
+    r.add_argument("--model", help="override the model")
+    r.add_argument("--effort", help="override the effort level")
+    r.add_argument("--access", default="workspace-write", choices=list(run_mod.ACCESS_LEVELS),
+                   help="what the agent may touch (default: workspace-write)")
+    r.add_argument("--cwd", help="working directory for the agent (default: current)")
+    r.add_argument("--resume", metavar="SESSION_ID", help="continue a previous session of the same provider")
+    r.add_argument("--system", metavar="TEXT", help="extra instructions appended to the system prompt")
+    r.add_argument("--timeout", type=float, help="stop after this many seconds")
+    r.add_argument("--json", action="store_true", help="print normalized events and the result as JSONL")
+    r.set_defaults(func=cmd_run)
 
     c = sub.add_parser("config", help="inspect the setup file")
     c.add_argument("action", choices=["check", "show", "path"], help="check: validate; show: summary; path: location")

@@ -9,8 +9,8 @@ kullanan çoklu-agent orkestratörü:
 - Kota azalınca iş, bağlamıyla birlikte başka sağlayıcıya devredilir.
 - Sağlayıcılar plugin: yeni bir servis, agent-hopper'a dokunmadan eklenir.
 
-Durum: erken aşama. Şu an çalışan: sağlayıcı plugin sistemi, `quota` komutu
-ve kurulum dosyası.
+Durum: erken aşama. Şu an çalışan: sağlayıcı plugin sistemi, `quota` komutu,
+kurulum dosyası ve tek bir agent'ı headless çalıştırma.
 
 ## Kurulum
 
@@ -27,6 +27,10 @@ agent-hopper init               # kurulum sihirbazı: sağlayıcılar, roller, k
 agent-hopper init --defaults    # soru sormadan önerilen ayarlarla
 agent-hopper config show        # kurulumun özeti
 agent-hopper config check       # kurulumu doğrula (model, effort, eşikler)
+agent-hopper run "görev"        # lead rolünün agent'ını çalıştır, ne yaptığını canlı göster
+agent-hopper run --role simple --access read-only "görev"
+agent-hopper run --provider codex --model gpt-6-luna "görev"
+agent-hopper run --resume <session_id> "devam et"
 agent-hopper providers          # yüklü plugin'ler
 agent-hopper quota              # kurulu tüm sağlayıcıların kotası
 agent-hopper quota codex --json # makine tarafından okunur çıktı

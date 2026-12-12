@@ -19,6 +19,8 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow, clamp_fraction, from_epoch
+from ..run import (ERROR, MESSAGE, QUOTA, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun, RunRequest,
+                   RunState, shorten)
 from .base import AgentCheck, ModelInfo, Provider, Recommendation
 
 # From `claude --help`: --effort <low, medium, high, xhigh, max>; --model takes
@@ -137,6 +139,10 @@ class ClaudeProvider(Provider):
             model = None  # accept as-is; still check the effort
         return super().check_agent(model, effort)
 
+    def run(self, request: RunRequest) -> JsonlAgentRun:
+        return JsonlAgentRun(self.name, build_run_command(request), parse_stream_line,
+                             cwd=request.workdir, timeout=request.timeout)
+
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():
             return QuotaReport(self.name, error="claude CLI not found on PATH")
@@ -183,3 +189,82 @@ class ClaudeProvider(Provider):
             return QuotaReport(self.name, source=source, error="no rate_limit_event with utilization in output")
         windows, blocked = latest
         return QuotaReport(self.name, windows=windows, blocked=blocked, source=source)
+
+
+# ------------------------------------------------------------------------- run
+
+# request.access -> Claude Code permission flags. dontAsk denies every tool
+# that is not explicitly allowed, so a headless run never waits for a prompt.
+# Edit/Write are limited to the working directory by Claude Code itself.
+_ACCESS_FLAGS = {
+    "read-only": ["--permission-mode", "dontAsk", "--allowedTools", "Read Grep Glob"],
+    "workspace-write": ["--permission-mode", "dontAsk", "--allowedTools",
+                        "Read Grep Glob Edit Write NotebookEdit"],
+    "full": ["--permission-mode", "bypassPermissions"],
+}
+_LIMIT_HINTS = ("usage limit", "limit reached", "rate limit")
+
+
+def build_run_command(req: RunRequest) -> list[str]:
+    args = ["claude", "-p", req.prompt, "--output-format", "stream-json", "--verbose"]
+    if req.model:
+        args += ["--model", req.model]
+    if req.effort:
+        args += ["--effort", req.effort]
+    if req.resume:
+        args += ["--resume", req.resume]
+    if req.system_prompt:
+        args += ["--append-system-prompt", req.system_prompt]
+    return args + _ACCESS_FLAGS[req.access]
+
+
+def _describe_tool(name: str, tool_input: dict[str, Any]) -> str:
+    for key in ("command", "file_path", "path", "pattern", "url", "query"):
+        if key in tool_input:
+            return f"{name} {tool_input[key]}"
+    return name
+
+
+def parse_stream_line(event: dict[str, Any], state: RunState) -> list[AgentEvent]:
+    res, kind, out = state.result, event.get("type"), []
+    if kind == "system" and event.get("subtype") == "init":
+        res.session_id = event.get("session_id")
+        out.append(AgentEvent(SESSION, data={"session_id": res.session_id, "model": event.get("model")}, raw=event))
+    elif kind == "assistant":
+        for block in event.get("message", {}).get("content", []):
+            if block.get("type") == "text" and block.get("text", "").strip():
+                out.append(AgentEvent(MESSAGE, block["text"], raw=event))
+            elif block.get("type") == "tool_use":
+                inp = block.get("input") or {}
+                out.append(AgentEvent(TOOL_CALL, _describe_tool(block.get("name", "?"), inp),
+                                      {"name": block.get("name"), "input": inp, "id": block.get("id")}, raw=event))
+    elif kind == "user":
+        for block in event.get("message", {}).get("content", []):
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                content = block.get("content")
+                if isinstance(content, list):
+                    content = "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
+                out.append(AgentEvent(TOOL_RESULT, shorten(str(content or "")),
+                                      {"id": block.get("tool_use_id"), "ok": not block.get("is_error")}, raw=event))
+    elif kind == "rate_limit_event":
+        parsed = parse_rate_limit_event(event)
+        if parsed and parsed[0]:
+            report = QuotaReport("claude", windows=parsed[0], blocked=parsed[1], source="stream-json rate_limit_event")
+            state.saw_quota(report)
+            out.append(AgentEvent(QUOTA, data={"report": report}, raw=event))
+        elif parsed and parsed[1]:
+            res.quota_exhausted = True
+    elif kind == "result":
+        state.finished = True
+        res.final_text = event.get("result") or ""
+        res.session_id = event.get("session_id") or res.session_id
+        res.usage = {**(event.get("usage") or {}), "num_turns": event.get("num_turns"),
+                     "total_cost_usd": event.get("total_cost_usd")}
+        res.ok = not event.get("is_error") and event.get("subtype") == "success"
+        if not res.ok:
+            res.error = res.final_text or event.get("subtype") or "claude reported an error"
+            if any(h in res.error.lower() for h in _LIMIT_HINTS):
+                res.quota_exhausted = True
+            out.append(AgentEvent(ERROR, res.error, raw=event))
+    return out
+

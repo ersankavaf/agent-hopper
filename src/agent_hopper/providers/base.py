@@ -17,10 +17,13 @@ from __future__ import annotations
 import shutil
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from ..proc import Runner, default_runner
 from ..quota import QuotaReport
+
+if TYPE_CHECKING:
+    from ..run import JsonlAgentRun, RunRequest
 
 API_VERSION = 1
 
@@ -80,6 +83,19 @@ class Provider(ABC):
         """
 
     # ---- optional, added in API v1 with safe defaults ----------------------
+
+    def run(self, request: "RunRequest") -> "JsonlAgentRun":
+        """Start an agent headless and return a run that streams AgentEvents.
+
+        Implementations must honour request.access (read-only /
+        workspace-write / full) with the strictest flags their CLI offers,
+        and must not prompt the user: anything not allowed is denied.
+        """
+        raise NotImplementedError(f"provider '{self.name}' cannot run agents")
+
+    @property
+    def can_run(self) -> bool:
+        return type(self).run is not Provider.run
 
     def list_models(self) -> list[ModelInfo] | None:
         """Models the user can pick, best first. None when unknown; then any
