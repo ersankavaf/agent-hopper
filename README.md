@@ -10,7 +10,8 @@ kullanan çoklu-agent orkestratörü:
 - Sağlayıcılar plugin: yeni bir servis, agent-hopper'a dokunmadan eklenir.
 
 Durum: erken aşama. Şu an çalışan: sağlayıcı plugin sistemi, `quota` komutu,
-kurulum dosyası, agent'ı headless çalıştırma ve kota eşiğinde otomatik devir.
+kurulum dosyası, agent'ı headless çalıştırma, kota eşiğinde otomatik devir,
+resepsiyonist yönlendirmesi ve lead'in alt işleri orta/basit agent'lara devretmesi.
 
 ## Kurulum
 
@@ -27,7 +28,9 @@ agent-hopper init               # kurulum sihirbazı: sağlayıcılar, roller, k
 agent-hopper init --defaults    # soru sormadan önerilen ayarlarla
 agent-hopper config show        # kurulumun özeti
 agent-hopper config check       # kurulumu doğrula (model, effort, eşikler)
-agent-hopper run "görev"        # lead rolünü çalıştır; kota azalınca yedeğe kendisi devreder
+agent-hopper run "görev"        # resepsiyonist doğru role yönlendirir; lead alt işleri delege eder,
+                                #   kota azalınca iş yedeğe devredilir
+agent-hopper run --role lead "görev"                                # resepsiyonisti atla
 agent-hopper run --from-handoff .agent-hopper/handoffs/<dosya>.md   # kalan işi elle devam ettir
 agent-hopper run --no-handover "görev"                              # sadece primary agent
 agent-hopper run --role simple --access read-only "görev"
@@ -53,7 +56,7 @@ Kota okuma ücretsizdir (model çağrılmaz). `--allow-spend`, ücretsiz yöntem
 ## Testler
 
 ```bash
-PYTHONPATH=src python3 -m unittest discover -s tests
+PYTHONPATH=src python3 -m unittest discover -s tests -t .
 ```
 
 ## Belgeler

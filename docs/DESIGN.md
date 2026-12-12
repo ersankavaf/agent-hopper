@@ -2,8 +2,8 @@
 
 > Durum: erken aşama. Çalışanlar: sağlayıcı plugin sistemi, `quota` komutu,
 > kurulum dosyası (`init`, `config`), agent'ı headless çalıştırma (`run`), kota
-> eşiğinde otomatik devir. Henüz yok: resepsiyonist yönlendirmesi, iş bölme,
-> aktör–kritik döngüsü.
+> eşiğinde otomatik devir, resepsiyonist yönlendirmesi, lead'in delege etmesi.
+> Henüz yok: aktör–kritik döngüsü.
 
 ## Amaç
 
@@ -80,6 +80,31 @@ Kullanıcı ──▶ Resepsiyonist ──▶ Lead / Orta / Basit
 - Resepsiyonist sadece **kullanıcıdan gelen** işi yönlendirir.
 - Agent'lar arası iş ataması doğrudan yapılır; işi bölen agent, alt işin
   hangi seviyeye gideceğine kendisi karar verir.
+
+## Yönlendirme ve iş bölme — uygulandı
+
+**Resepsiyonist** (`router.py`): `run --role auto` (varsayılan) isteği önce
+resepsiyonist rolüne verir. Resepsiyonist salt okunur çalışır, işi yapmaz,
+sadece `{"role": "...", "reason": "..."}` döndürür. Cevap anlaşılmazsa ya da
+resepsiyonist yoksa/kotası yoksa iş **lead**'e gider. Resepsiyonist de bir rol
+zinciri olarak çalışır (yedeğine devredebilir).
+
+**Delege etme** (`delegate.py`): Lead agent'a, agent-hopper'ın kendi küçük
+stdio **MCP sunucusu** üzerinden tek bir araç verilir: `delegate(role, task)`
+(`mid` ya da `simple`). İki CLI de MCP sunucusunu çalıştırma başına yükleyebiliyor
+(Claude: `--mcp-config`, Codex: `-c mcp_servers.*`), bu yüzden delege etme her
+sağlayıcıda aynı çalışır; bir plugin'in yapması gereken tek şey
+`RunRequest.mcp_servers`'ı CLI'ına iletmek.
+
+- Alt iş, rolün kendi zinciriyle çalışır: kendi sağlayıcı/model/effort'u ve
+  otomatik devir dahil.
+- Lead'in sistem prompt'una ekip ve kurallar eklenir: alt agent konuşmayı görmez,
+  görev kendi kendine yeterli yazılmalı; sonuç lead tarafından kontrol edilir.
+- Alt işler **sırayla** çalışır (aynı klasörü paylaşıyorlar).
+- Her alt işin görevi ve adımları `<workdir>/.agent-hopper/logs/` altına yazılır;
+  araç sonucu lead'e log yolunu da verir.
+- MCP araç zaman aşımı alt işler için 1 saate çıkarılır (Codex varsayılanı 60 sn).
+- Sadece lead delege edebilir; orta/basit agent'lar bu aracı almaz.
 
 ## Aktör–kritik
 

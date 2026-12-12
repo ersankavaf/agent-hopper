@@ -12,7 +12,9 @@ from pathlib import Path
 
 from . import __version__, registry, wizard
 from . import config as config_mod
+from . import delegate as delegate_mod
 from . import handover as handover_mod
+from . import router as router_mod
 from . import run as run_mod
 from .quota import QuotaReport
 
@@ -190,17 +192,7 @@ EXIT_QUOTA = 3  # `run` exit code when the provider's quota ran out
 
 
 def _agent_for_run(args: argparse.Namespace) -> config_mod.AgentSpec:
-    """--provider/--model/--effort win; otherwise the role's primary from the config."""
-    if args.provider:
-        return config_mod.AgentSpec(args.provider, args.model, args.effort)
-    cfg = _load_config(args)
-    if cfg is None:
-        raise SystemExit("error: no config found; pass --provider or create one with: agent-hopper init")
-    role = cfg.roles.get(args.role)
-    if role is None:
-        raise SystemExit(f"error: the config has no [roles.{args.role}]")
-    spec = role.primary
-    return config_mod.AgentSpec(spec.provider, args.model or spec.model, args.effort or spec.effort)
+    return config_mod.AgentSpec(args.provider, args.model, args.effort)
 
 
 def _print_event(event: run_mod.AgentEvent) -> None:
@@ -239,12 +231,8 @@ def _read_prompt(args: argparse.Namespace) -> tuple[str, str]:
     return extra, extra
 
 
-def _wants_handover(args: argparse.Namespace) -> bool:
-    return not args.provider and not args.no_handover
-
-
 def cmd_run(args: argparse.Namespace) -> int:
-    if _wants_handover(args):
+    if not args.provider:  # a configured role: receptionist, handover, delegation
         return cmd_run_chain(args)
     spec = _agent_for_run(args)
     try:
@@ -301,33 +289,20 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
     cfg = _load_config(args)
     if cfg is None:
         raise SystemExit("error: no config found; pass --provider or create one with: agent-hopper init")
-    if args.role not in cfg.roles:
-        raise SystemExit(f"error: the config has no [roles.{args.role}]")
     errors = [i for i in config_mod.validate(cfg) if i.level == "error"]
     if errors:
         for issue in errors:
             print(f"error: {issue}", file=sys.stderr)
         return 2
-    role = cfg.roles[args.role]
-    if args.model or args.effort:  # overrides apply to the primary agent only
-        p = role.primary
-        role = config_mod.RoleConfig(role.name, config_mod.AgentSpec(p.provider, args.model or p.model,
-                                                                     args.effort or p.effort),
-                                     role.fallbacks, role.critic, role.critic_rounds)
     task, prompt = _read_prompt(args)
+    workdir = Path(args.cwd or ".").resolve()
     providers = {}
-    for spec in [role.primary, *role.fallbacks]:
+    for _, _, spec in cfg.agents():
         if spec.provider not in providers:
             try:
                 providers[spec.provider] = registry.get(spec.provider)()
             except registry.ProviderLoadError as exc:
                 print(f"warning: {exc}", file=sys.stderr)
-
-    def on_event(spec, event):
-        if args.json:
-            print(json.dumps({"agent": spec.describe(), "event": event.to_dict()}), flush=True)
-        else:
-            _print_event(event)
 
     def on_notice(text):
         if args.json:
@@ -335,9 +310,41 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
         else:
             print(f"» {text}", file=sys.stderr)
 
+    role_name = args.role
+    if role_name == "auto":
+        if args.from_handoff:
+            role_name = "lead"
+        else:
+            chosen = router_mod.route(cfg, task, providers, workdir=workdir, on_notice=on_notice)
+            role_name = chosen.role
+            on_notice(f"receptionist: {chosen.role} ({chosen.reason})" if chosen.by_receptionist
+                      else f"routing to {chosen.role}: {chosen.reason}")
+    if role_name not in cfg.roles:
+        raise SystemExit(f"error: the config has no [roles.{role_name}]")
+    role = cfg.roles[role_name]
+    if args.no_handover:
+        role = config_mod.RoleConfig(role.name, role.primary, [], role.critic, role.critic_rounds)
+    if args.model or args.effort:  # overrides apply to the primary agent only
+        p = role.primary
+        role = config_mod.RoleConfig(role.name, config_mod.AgentSpec(p.provider, args.model or p.model,
+                                                                     args.effort or p.effort),
+                                     role.fallbacks, role.critic, role.critic_rounds)
+
+    def on_event(spec, event):
+        if args.json:
+            print(json.dumps({"agent": spec.describe(), "event": event.to_dict()}), flush=True)
+        else:
+            _print_event(event)
+
+    system, servers = args.system, []
+    if role.name == "lead" and not args.no_delegate and delegate_mod.delegate_roles(cfg):
+        system = delegate_mod.lead_instructions(cfg) + (f"\n\n{args.system}" if args.system else "")
+        servers = [delegate_mod.server_spec(cfg.path, workdir, args.access)]
+        on_notice("lead can delegate to: " + ", ".join(delegate_mod.delegate_roles(cfg)))
+
     runner = handover_mod.HandoverRunner(
-        role, cfg.handover, providers, workdir=Path(args.cwd or ".").resolve(), access=args.access,
-        timeout=args.timeout, poll_interval=args.quota_poll, system_prompt=args.system,
+        role, cfg.handover, providers, workdir=workdir, access=args.access,
+        timeout=args.timeout, poll_interval=args.quota_poll, system_prompt=system, mcp_servers=servers,
         on_event=on_event, on_notice=on_notice)
     try:
         chain = runner.run(task, prompt=prompt, resume=args.resume)
@@ -365,6 +372,16 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
     return EXIT_QUOTA if chain.out_of_quota else 1
 
 
+def cmd_mcp_delegate(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    if cfg is None:
+        print("agent-hopper mcp-delegate: no config", file=sys.stderr)
+        return 2
+    workdir = Path(args.cwd).resolve()
+    delegate_mod.serve(cfg, delegate_mod.make_subtask_runner(cfg, workdir, args.access))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-hopper", description=__doc__)
     parser.add_argument("--version", action="version", version=f"agent-hopper {__version__}")
@@ -382,8 +399,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("run", help="run one agent headless and stream what it does")
     r.add_argument("prompt", nargs="?", help="the task; '-' reads it from stdin")
-    r.add_argument("--role", default="lead", choices=list(config_mod.ROLES),
-                   help="use this role's agent from the config (default: lead)")
+    r.add_argument("--role", default="auto", choices=["auto", *router_mod.WORK_ROLES],
+                   help="which role does the task; auto (default) lets the receptionist decide")
     r.add_argument("--provider", help="run this provider directly instead of a configured role")
     r.add_argument("--model", help="override the model")
     r.add_argument("--effort", help="override the effort level")
@@ -396,10 +413,17 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--json", action="store_true", help="print normalized events and the result as JSONL")
     r.add_argument("--no-handover", action="store_true",
                    help="run only the role's primary agent, without moving to fallbacks")
+    r.add_argument("--no-delegate", action="store_true",
+                   help="do not give the lead agent the delegate tool")
     r.add_argument("--from-handoff", metavar="FILE", help="continue a task from a saved handover note")
     r.add_argument("--quota-poll", type=float, default=60.0, metavar="SECONDS",
                    help="how often to check quota for providers that do not stream it (default: 60)")
     r.set_defaults(func=cmd_run)
+
+    m = sub.add_parser("mcp-delegate", help=argparse.SUPPRESS)  # started by the lead agent's CLI
+    m.add_argument("--cwd", required=True)
+    m.add_argument("--access", default="workspace-write", choices=list(run_mod.ACCESS_LEVELS))
+    m.set_defaults(func=cmd_mcp_delegate)
 
     c = sub.add_parser("config", help="inspect the setup file")
     c.add_argument("action", choices=["check", "show", "path"], help="check: validate; show: summary; path: location")
