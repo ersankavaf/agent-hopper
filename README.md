@@ -11,7 +11,8 @@ kullanan çoklu-agent orkestratörü:
 
 Durum: erken aşama. Şu an çalışan: sağlayıcı plugin sistemi, `quota` komutu,
 kurulum dosyası, agent'ı headless çalıştırma, kota eşiğinde otomatik devir,
-resepsiyonist yönlendirmesi ve lead'in alt işleri orta/basit agent'lara devretmesi.
+resepsiyonist yönlendirmesi, lead'in alt işleri orta/basit agent'lara devretmesi
+ve her rolde isteğe bağlı aktör–kritik incelemesi.
 
 ## Kurulum
 
@@ -31,6 +32,7 @@ agent-hopper config check       # kurulumu doğrula (model, effort, eşikler)
 agent-hopper run "görev"        # resepsiyonist doğru role yönlendirir; lead alt işleri delege eder,
                                 #   kota azalınca iş yedeğe devredilir
 agent-hopper run --role lead "görev"                                # resepsiyonisti atla
+agent-hopper run --no-review "görev"                                # kritik incelemesini atla
 agent-hopper run --from-handoff .agent-hopper/handoffs/<dosya>.md   # kalan işi elle devam ettir
 agent-hopper run --no-handover "görev"                              # sadece primary agent
 agent-hopper run --role simple --access read-only "görev"

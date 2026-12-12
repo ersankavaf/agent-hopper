@@ -2,8 +2,8 @@
 
 > Durum: erken aşama. Çalışanlar: sağlayıcı plugin sistemi, `quota` komutu,
 > kurulum dosyası (`init`, `config`), agent'ı headless çalıştırma (`run`), kota
-> eşiğinde otomatik devir, resepsiyonist yönlendirmesi, lead'in delege etmesi.
-> Henüz yok: aktör–kritik döngüsü.
+> eşiğinde otomatik devir, resepsiyonist yönlendirmesi, lead'in delege etmesi,
+> aktör–kritik döngüsü. Vizyondaki ana parçaların hepsi var; sıradakiler sağlamlaştırma.
 
 ## Amaç
 
@@ -106,13 +106,33 @@ sağlayıcıda aynı çalışır; bir plugin'in yapması gereken tek şey
 - MCP araç zaman aşımı alt işler için 1 saate çıkarılır (Codex varsayılanı 60 sn).
 - Sadece lead delege edebilir; orta/basit agent'lar bu aracı almaz.
 
-## Aktör–kritik
+## Aktör–kritik — uygulandı
 
-- **Aktör** işi yapar (tasarım, kod, plan).
-- **Kritik** aktörün çıktısını inceler, itirazlarını yazar; aktör düzeltir.
-- Ideal olarak aktör ve kritik **farklı sağlayıcılardan** olur
-  (ör. Claude tasarlar, Codex eleştirir); farklı modeller farklı hataları yakalar.
-- Döngü sınırı gerekir (ör. en fazla N tur ya da kritik "onay" diyene kadar).
+`review.py`. Config'te rol başına: `critic = {provider, model, effort}`,
+`critic_rounds = N` (lead, mid, simple; resepsiyonistte yok).
+
+```
+aktör işi yapar ──▶ kritik inceler (salt okunur) ──▶ approve: bitti
+        ▲                                     │
+        └──────── revise: sorun listesi ──────┘   (en fazla critic_rounds tur)
+```
+
+- Kritik dosyalara kendisi bakar (aktörün raporuna güvenmez) ve sadece JSON
+  döner: `{"verdict": "approve" | "revise", "issues": [...]}`. Stil önerisi ya da
+  istenmeyen ekstra istemesi yasak; sadece gerçek sorunlar.
+- Sorunlar aktöre geri gider. İşi yapan rolün primary agent'ıysa **kendi oturumu
+  devam ettirilir** (her şeyi hatırlar); devirden sonra başka bir agent'ın işini
+  düzeltiyorsa görev, son rapor ve sorunlar tek bir taze prompt'ta verilir.
+- Kritik turlar arasında kendi oturumunu korur, böylece ilk turda bulduğu
+  sorunların gerçekten düzeltilip düzeltilmediğini kontrol eder.
+- İki taraf da zincir olarak çalışır: kota ön kontrolü ve devir geçerli.
+- Kritik kotasızsa ya da cevabı okunamıyorsa inceleme biter, aktörün işi kalır;
+  sonuçta "review incomplete" yazar. Turlar biterse kalan sorunlar raporlanır.
+- Kritik `delegate` aracını almaz. Delege edilen alt işlerde de (mid/simple)
+  rolün kritiği varsa aynı döngü çalışır ve sonucu lead'e raporlanır.
+- İdeal olarak kritik **farklı sağlayıcıdan** olur (`config check` aynı
+  sağlayıcıysa uyarır).
+- `--no-review` kritiği atlar.
 
 ## Kota dolunca devir (handover) — uygulandı
 

@@ -14,6 +14,7 @@ from . import __version__, registry, wizard
 from . import config as config_mod
 from . import delegate as delegate_mod
 from . import handover as handover_mod
+from . import review as review_mod
 from . import router as router_mod
 from . import run as run_mod
 from .quota import QuotaReport
@@ -342,29 +343,38 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
         servers = [delegate_mod.server_spec(cfg.path, workdir, args.access)]
         on_notice("lead can delegate to: " + ", ".join(delegate_mod.delegate_roles(cfg)))
 
-    runner = handover_mod.HandoverRunner(
+    if role.critic and not args.no_review:
+        on_notice(f"{role.name} work will be reviewed by {role.critic.describe()} "
+                  f"(up to {role.critic_rounds} round(s))")
+    runner = review_mod.ReviewedRunner(
         role, cfg.handover, providers, workdir=workdir, access=args.access,
         timeout=args.timeout, poll_interval=args.quota_poll, system_prompt=system, mcp_servers=servers,
         on_event=on_event, on_notice=on_notice)
     try:
-        chain = runner.run(task, prompt=prompt, resume=args.resume)
+        reviewed = runner.run(task, prompt=prompt, resume=args.resume, review=not args.no_review)
     except KeyboardInterrupt:
         print("\ncancelled", file=sys.stderr)
         return 130
+    chain = reviewed.chain
 
     if args.json:
         print(json.dumps({"result": {
             "ok": chain.ok, "out_of_quota": chain.out_of_quota,
-            "handoffs": [str(p) for p in chain.handoffs],
+            "handoffs": [str(p) for p in reviewed.handoffs],
+            "review": {"approved": reviewed.approved, "summary": reviewed.summary(),
+                       "rounds": [{"round": r.round, "critic": r.critic.describe(), "verdict": r.verdict,
+                                   "issues": r.issues, "note": r.note} for r in reviewed.reviews]},
             "final": chain.final.to_dict() if chain.final else None,
             "attempts": [{"agent": a.agent.describe(), "skipped": a.skipped,
                           "stopped": a.stopped.reason if a.stopped else None,
                           "ok": a.result.ok if a.result else None} for a in chain.attempts]}}), flush=True)
     else:
-        used = [a.agent.describe() for a in chain.attempts if a.result]
+        used = list(dict.fromkeys(a.agent.describe() for c in reviewed.chains for a in c.attempts if a.result))
         status = "done" if chain.ok else ("OUT OF QUOTA" if chain.out_of_quota else "failed")
+        handoffs = reviewed.handoffs
         print(f"· {status}; agents used: {', '.join(used) or 'none'}"
-              + (f"; {len(chain.handoffs)} handover(s)" if chain.handoffs else ""), file=sys.stderr)
+              + (f"; {len(handoffs)} handover(s)" if handoffs else "")
+              + (f"; {reviewed.summary()}" if role.critic and not args.no_review else ""), file=sys.stderr)
         if not chain.ok and chain.final and chain.final.error and not chain.out_of_quota:
             print(f"! {chain.final.error}", file=sys.stderr)
     if chain.ok:
@@ -415,6 +425,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="run only the role's primary agent, without moving to fallbacks")
     r.add_argument("--no-delegate", action="store_true",
                    help="do not give the lead agent the delegate tool")
+    r.add_argument("--no-review", action="store_true",
+                   help="skip the role's critic even if the config has one")
     r.add_argument("--from-handoff", metavar="FILE", help="continue a task from a saved handover note")
     r.add_argument("--quota-poll", type=float, default=60.0, metavar="SECONDS",
                    help="how often to check quota for providers that do not stream it (default: 60)")

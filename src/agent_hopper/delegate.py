@@ -98,7 +98,7 @@ SubtaskRunner = Callable[[str, str], tuple[bool, str]]  # (role, task) -> (ok, r
 
 def make_subtask_runner(cfg: config_mod.Config, workdir: Path, access: str) -> SubtaskRunner:
     from . import registry
-    from .handover import HandoverRunner
+    from .review import ReviewedRunner
 
     def run_subtask(role: str, task: str) -> tuple[bool, str]:
         providers = {}
@@ -124,14 +124,19 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, access: str) -> S
                 log.write(f"» {text}\n")
                 log.flush()
 
-            runner = HandoverRunner(rc, cfg.handover, providers, workdir=workdir, access=access,
+            runner = ReviewedRunner(rc, cfg.handover, providers, workdir=workdir, access=access,
                                     on_event=on_event, on_notice=on_notice)
-            chain = runner.run(task)
-        used = [a.agent.describe() for a in chain.attempts if a.result]
+            reviewed = runner.run(task)
+        chain = reviewed.chain
+        used = list(dict.fromkeys(a.agent.describe() for c in reviewed.chains for a in c.attempts if a.result))
         head = (f"{role} subtask {'finished' if chain.ok else 'FAILED'}"
                 f" (agent: {', '.join(used) or 'none'}; log: {log_path})")
-        if chain.handoffs:
-            head += f"\nIt was handed over {len(chain.handoffs)} time(s) because of quota."
+        if reviewed.handoffs:
+            head += f"\nIt was handed over {len(reviewed.handoffs)} time(s) because of quota."
+        if rc.critic:
+            head += f"\nReview: {reviewed.summary()}."
+            if reviewed.approved is False:
+                head += "\nUnresolved issues:\n" + "\n".join(f"- {i}" for i in reviewed.reviews[-1].issues)
         if chain.out_of_quota:
             head += "\nEvery agent for this role is out of quota. Do the subtask yourself or try later."
         body = chain.final_text or (chain.final.error if chain.final and chain.final.error else "(no output)")
