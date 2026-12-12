@@ -1,6 +1,7 @@
 # agent-hopper — Tasarım taslağı
 
-> Durum: fikir aşaması. Bu belge hedefleri ve ilk kararları toplar; kod henüz yok.
+> Durum: erken aşama. Çalışanlar: sağlayıcı plugin sistemi, `quota` komutu,
+> kurulum dosyası (`init`, `config`). Ajanları çalıştırma henüz yok.
 
 ## Amaç
 
@@ -26,6 +27,43 @@ kullanmadan, resmi CLI'lar (`claude`, `codex`, …) üzerinden birlikte çalış
 3. **Aktör–kritik:** Her seviye için isteğe bağlı (lead, orta, basit).
 4. **Devir kuralları:** Kota eşikleri (ör. "%5'te toparla", "%3'te bırak") ve
    her seviye için yedek sağlayıcı.
+
+### Kurulum dosyası (`agent-hopper.toml`)
+
+Bu seçimlerin hepsi tek bir TOML dosyasında durur. Arama sırası: `--config`,
+`$AGENT_HOPPER_CONFIG`, `./agent-hopper.toml` (proje), `~/.config/agent-hopper/config.toml`
+(kullanıcı).
+
+```toml
+[providers.claude]
+enabled = true
+
+[handover]
+wrap_up_remaining = "5%"     # bu kadar kalınca toparlamaya başla
+switch_remaining = "3%"      # bu kadar kalınca yedeğe devret
+windows = ["five_hour", "weekly"]
+
+[roles.lead]
+provider = "claude"
+model = "opus"
+effort = "high"
+fallbacks = [{ provider = "codex", model = "gpt-6.3-astra", effort = "high" }]
+critic = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+critic_rounds = 2
+```
+
+- Roller: `receptionist`, `lead` (zorunlu), `mid`, `simple`. Kritik sadece
+  lead/mid/simple'da.
+- Eşikler **kalan** kota olarak yazılır ("%5 kala"), çünkü kullanıcı öyle düşünüyor.
+- `fallbacks` sıralıdır: devirde kotası olan ilk yedek seçilir.
+- İki aşamalı kontrol: `parse` dosyanın şeklini (yazım hataları, bilinmeyen
+  anahtarlar), `validate` içeriğini kontrol eder. İçerik kontrolünü plugin'ler
+  yapar (`check_agent`): desteklenmeyen effort hata, bilinmeyen model uyarı
+  (listeler eskiyebilir; son sözü CLI söyler).
+- Uyarılar: yedeği olmayan rol (devredemez), primary ile aynı sağlayıcıdaki
+  yedek (aynı kotayı paylaşır), aktörle aynı sağlayıcıdaki kritik.
+- `agent-hopper init` sihirbazı modelleri plugin'lerden canlı listeler ve
+  her rol için önerilen modeli varsayılan yapar; `--defaults` soru sormadan üretir.
 
 ## Akış
 

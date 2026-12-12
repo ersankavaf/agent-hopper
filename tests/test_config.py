@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+import io
+import os
+import tempfile
+import tomllib
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from agent_hopper import cli, config, wizard
+from agent_hopper.config import AgentSpec, ConfigError, parse, render, validate
+from agent_hopper.providers.base import ModelInfo, Provider, Recommendation
+from agent_hopper.providers.codex import _recommend, parse_models
+from agent_hopper.quota import QuotaReport
+
+EFFORTS = ("low", "medium", "high")
+
+
+class FakeProvider(Provider):
+    name = "alpha"
+    display_name = "Alpha"
+    models = {"big": "lead", "small": "simple"}
+
+    def read_quota(self, *, allow_spend=False):
+        return QuotaReport(self.name)
+
+    def list_models(self):
+        return [ModelInfo(m, efforts=EFFORTS) for m in self.models]
+
+    def recommend(self, tier):
+        return Recommendation("big" if tier == "lead" else "small", "high" if tier == "lead" else "low")
+
+
+class OtherProvider(FakeProvider):
+    name = "beta"
+    display_name = "Beta"
+
+
+PROVIDERS = {"alpha": FakeProvider(), "beta": OtherProvider()}
+
+GOOD = """
+version = 1
+[providers.alpha]
+enabled = true
+[providers.beta]
+enabled = true
+
+[handover]
+wrap_up_remaining = "5%"
+switch_remaining = 0.03
+
+[roles.lead]
+provider = "alpha"
+model = "big"
+effort = "high"
+fallbacks = [{ provider = "beta", model = "big", effort = "high" }]
+critic = { provider = "beta", model = "big", effort = "high" }
+critic_rounds = 3
+
+[roles.simple]
+provider = "alpha"
+model = "small"
+fallbacks = [{ provider = "beta", model = "small" }]
+"""
+
+
+def load_text(text: str) -> config.Config:
+    return parse(tomllib.loads(text))
+
+
+class ParseTests(unittest.TestCase):
+    def test_good_file(self):
+        cfg = load_text(GOOD)
+        self.assertEqual(cfg.enabled_providers, ["alpha", "beta"])
+        self.assertEqual(cfg.handover.wrap_up_remaining, 0.05)
+        self.assertEqual(cfg.handover.switch_remaining, 0.03)
+        lead = cfg.roles["lead"]
+        self.assertEqual(lead.primary, AgentSpec("alpha", "big", "high"))
+        self.assertEqual(lead.critic_rounds, 3)
+        self.assertEqual(list(cfg.roles), ["lead", "simple"])
+
+    def test_render_round_trips(self):
+        cfg = load_text(GOOD)
+        again = load_text(render(cfg))
+        self.assertEqual(again.roles, cfg.roles)
+        self.assertEqual(again.handover, cfg.handover)
+        self.assertEqual(again.providers, cfg.providers)
+
+    def test_fraction_forms(self):
+        self.assertEqual(config.parse_fraction("5%", "x"), 0.05)
+        self.assertEqual(config.parse_fraction(0.1, "x"), 0.1)
+        for bad in ("five", "150%", -0.1, True):
+            with self.assertRaises(ConfigError):
+                config.parse_fraction(bad, "x")
+
+    def test_shape_errors(self):
+        cases = {
+            "unknown role": '[roles.boss]\nprovider = "alpha"',
+            "missing provider": '[roles.lead]\nmodel = "big"',
+            "typo key": '[roles.lead]\nprovider = "alpha"\nmodle = "big"',
+            "receptionist critic": '[roles.receptionist]\nprovider = "alpha"\ncritic = { provider = "beta" }',
+            "bad rounds": '[roles.lead]\nprovider = "alpha"\ncritic_rounds = 0',
+            "future version": "version = 2",
+            "unknown top key": "colour = 1",
+        }
+        for label, text in cases.items():
+            with self.subTest(label), self.assertRaises(ConfigError):
+                load_text(text)
+
+
+class ValidateTests(unittest.TestCase):
+    def issues(self, text):
+        return {(i.level, i.where): i.message for i in validate(load_text(text), PROVIDERS)}
+
+    def test_good_file_has_no_errors(self):
+        self.assertFalse([i for i in validate(load_text(GOOD), PROVIDERS) if i.level == "error"])
+
+    def test_unknown_and_disabled_provider(self):
+        got = self.issues('[providers.alpha]\nenabled = false\n[providers.gamma]\n'
+                          '[roles.lead]\nprovider = "alpha"')
+        self.assertIn(("error", "providers.gamma"), got)
+        self.assertIn(("error", "roles.lead"), got)  # alpha is disabled
+
+    def test_effort_and_model_checked_by_plugin(self):
+        got = self.issues('[providers.alpha]\n[roles.lead]\nprovider = "alpha"\nmodel = "huge"\neffort = "insane"')
+        levels = sorted(level for level, where in got if where == "roles.lead")
+        self.assertEqual(levels, ["error", "warning"])  # bad effort = error, unknown model = warning
+
+    def test_missing_lead_and_fallback_warnings(self):
+        got = self.issues('[providers.alpha]\n[roles.simple]\nprovider = "alpha"')
+        self.assertIn(("error", "roles.lead"), got)
+        self.assertIn("cannot hand over", got[("warning", "roles.simple")])
+
+    def test_switch_must_come_after_wrap_up(self):
+        got = self.issues(GOOD.replace('wrap_up_remaining = "5%"', 'wrap_up_remaining = "1%"'))
+        self.assertIn(("error", "handover"), got)
+
+
+class FindConfigTests(unittest.TestCase):
+    def test_precedence(self):
+        with tempfile.TemporaryDirectory() as d:
+            local = Path(d, config.FILE_NAME)
+            local.write_text("version = 1\n")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("AGENT_HOPPER_CONFIG", None)
+                self.assertEqual(config.find_config(cwd=Path(d)), local)
+                os.environ["AGENT_HOPPER_CONFIG"] = "/tmp/env.toml"
+                self.assertEqual(config.find_config(cwd=Path(d)), Path("/tmp/env.toml"))
+                self.assertEqual(config.find_config("x.toml", cwd=Path(d)), Path("x.toml"))
+
+
+class WizardTests(unittest.TestCase):
+    def test_defaults_use_other_provider_as_fallback_and_critic(self):
+        cfg = wizard.default_config(PROVIDERS, lead="alpha")
+        self.assertEqual(list(cfg.roles), list(config.ROLES))
+        lead = cfg.roles["lead"]
+        self.assertEqual(lead.primary, AgentSpec("alpha", "big", "high"))
+        self.assertEqual(lead.fallbacks, [AgentSpec("beta", "big", "high")])
+        self.assertEqual(lead.critic, AgentSpec("beta", "big", "high"))
+        self.assertIsNone(cfg.roles["mid"].critic)
+        self.assertFalse([i for i in validate(cfg, PROVIDERS) if i.level == "error"])
+
+    def test_single_provider_has_no_fallbacks(self):
+        cfg = wizard.default_config({"alpha": FakeProvider()})
+        self.assertEqual(cfg.roles["lead"].fallbacks, [])
+        self.assertIsNone(cfg.roles["lead"].critic)
+
+    def test_interactive_with_scripted_answers(self):
+        answers = iter([
+            "alpha,beta",            # providers
+            # receptionist
+            "", "2", "", "y",        # provider, model #2 (small), effort default, fallbacks
+            # lead
+            "beta", "", "", "y",     # provider beta, recommended model/effort, fallbacks
+            "y", "", "", "", "4",    # critic: yes, provider default (alpha), model, effort, rounds
+            # mid
+            "", "", "medium", "n",   # no fallbacks
+            "n",                     # no critic
+            # simple
+            "", "", "", "y", "n",
+            # handover
+            "10%", "4%",
+        ])
+        cfg = wizard.interactive(PROVIDERS, lambda prompt, default: next(answers) or default, lambda s: None)
+        self.assertEqual(cfg.roles["receptionist"].primary, AgentSpec("alpha", "small", "low"))
+        lead = cfg.roles["lead"]
+        self.assertEqual(lead.primary.provider, "beta")
+        self.assertEqual(lead.critic, AgentSpec("alpha", "big", "high"))
+        self.assertEqual(lead.critic_rounds, 4)
+        self.assertEqual(cfg.roles["mid"].fallbacks, [])
+        self.assertEqual(cfg.roles["mid"].primary.effort, "medium")
+        self.assertEqual(cfg.handover.wrap_up_remaining, 0.10)
+
+
+class CodexModelTests(unittest.TestCase):
+    DATA = {"models": [
+        {"slug": "gpt-6-luna", "priority": 9, "visibility": "list",
+         "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}], "default_reasoning_level": "medium"},
+        {"slug": "gpt-6.3-astra", "priority": 1, "visibility": "list",
+         "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high", "max")]},
+        {"slug": "gpt-6.2-sol", "priority": 2, "visibility": "list",
+         "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high")]},
+        {"slug": "gpt-reserve", "priority": 4, "visibility": "hide", "supported_reasoning_levels": []},
+    ]}
+
+    def test_parse_and_recommend(self):
+        models = parse_models(self.DATA)
+        self.assertEqual([m.id for m in models], ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"])
+        self.assertEqual(_recommend(models, "lead"), Recommendation("gpt-6.3-astra", "high"))
+        self.assertEqual(_recommend(models, "mid"), Recommendation("gpt-6.2-sol", "medium"))
+        self.assertEqual(_recommend(models, "simple"), Recommendation("gpt-6-luna", "low"))
+
+
+class CliTests(unittest.TestCase):
+    def run_cli(self, *argv):
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(cli, "_installed_providers", lambda: dict(PROVIDERS)), \
+                mock.patch.object(config, "validate", lambda cfg, providers=None: _validate(cfg, PROVIDERS)):
+            code = cli.main(list(argv))
+        return code, out.getvalue()
+
+    def test_init_defaults_then_check_and_show(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d, "agent-hopper.toml"))
+            code, out = self.run_cli("init", "--defaults", "--path", path)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(self.run_cli("init", "--defaults", "--path", path)[0], 2)  # refuses to overwrite
+            code, out = self.run_cli("--config", path, "config", "check")
+            self.assertEqual(code, 0, out)
+            code, out = self.run_cli("--config", path, "config", "show")
+            self.assertIn("critic", out)
+
+
+_validate = config.validate
+
+if __name__ == "__main__":
+    unittest.main()

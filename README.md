@@ -9,7 +9,8 @@ kullanan çoklu-agent orkestratörü:
 - Kota azalınca iş, bağlamıyla birlikte başka sağlayıcıya devredilir.
 - Sağlayıcılar plugin: yeni bir servis, agent-hopper'a dokunmadan eklenir.
 
-Durum: erken aşama. Şu an çalışan: sağlayıcı plugin sistemi ve `quota` komutu.
+Durum: erken aşama. Şu an çalışan: sağlayıcı plugin sistemi, `quota` komutu
+ve kurulum dosyası.
 
 ## Kurulum
 
@@ -22,6 +23,10 @@ Kurmadan denemek için: `PYTHONPATH=src python3 -m agent_hopper ...`
 ## Kullanım
 
 ```bash
+agent-hopper init               # kurulum sihirbazı: sağlayıcılar, roller, kritikler, eşikler
+agent-hopper init --defaults    # soru sormadan önerilen ayarlarla
+agent-hopper config show        # kurulumun özeti
+agent-hopper config check       # kurulumu doğrula (model, effort, eşikler)
 agent-hopper providers          # yüklü plugin'ler
 agent-hopper quota              # kurulu tüm sağlayıcıların kotası
 agent-hopper quota codex --json # makine tarafından okunur çıktı

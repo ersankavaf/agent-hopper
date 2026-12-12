@@ -7,7 +7,7 @@ name = "agent-hopper"
 version = "0.1.0"
 description = "Run your existing AI subscriptions (Claude, Codex, ...) as one multi-agent team."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"  # tomllib
 dependencies = []
 
 [project.scripts]

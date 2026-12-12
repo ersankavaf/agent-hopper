@@ -8,7 +8,10 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from . import __version__, registry
+from pathlib import Path
+
+from . import __version__, registry, wizard
+from . import config as config_mod
 from .quota import QuotaReport
 
 
@@ -66,9 +69,23 @@ def cmd_providers(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_config(args: argparse.Namespace) -> config_mod.Config | None:
+    try:
+        return config_mod.load(args.config)
+    except config_mod.ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(2)
+
+
 def cmd_quota(args: argparse.Namespace) -> int:
     available = registry.available()
-    names = args.providers or [n for n, c in available.items() if c().is_installed()]
+    cfg = _load_config(args)
+    if args.providers:
+        names = args.providers
+    elif cfg and cfg.enabled_providers:
+        names = cfg.enabled_providers
+    else:
+        names = [n for n, c in available.items() if c().is_installed()]
     if not names:
         print("no installed providers found (try: agent-hopper providers)", file=sys.stderr)
         return 1
@@ -94,10 +111,97 @@ def cmd_quota(args: argparse.Namespace) -> int:
     return 0 if any(r.ok for r in reports) else 1
 
 
+def _installed_providers() -> dict:
+    return {n: c() for n, c in registry.available().items() if c().is_installed()}
+
+
+def _print_issues(issues: list[config_mod.Issue]) -> None:
+    for issue in issues:
+        print(f"  {issue}")
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    target = Path(args.path) if args.path else (config_mod.USER_CONFIG if args.user else Path(config_mod.FILE_NAME))
+    if target.exists() and not args.force:
+        print(f"error: {target} already exists (use --force to overwrite)", file=sys.stderr)
+        return 2
+    providers = _installed_providers()
+    try:
+        if args.defaults:
+            cfg = wizard.default_config(providers, lead=args.lead)
+        else:
+            def ask(prompt: str, default: str) -> str:
+                answer = input(f"{prompt} [{default}]: " if default else f"{prompt}: ")
+                return answer if answer.strip() else default
+            cfg = wizard.interactive(providers, ask, print)
+    except config_mod.ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (EOFError, KeyboardInterrupt):
+        print("\naborted, nothing written", file=sys.stderr)
+        return 130
+
+    issues = config_mod.validate(cfg, providers)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(config_mod.render(cfg), encoding="utf-8")
+    print(f"wrote {target}")
+    _print_issues(issues)
+    return 1 if any(i.level == "error" for i in issues) else 0
+
+
+def _summary(cfg: config_mod.Config) -> None:
+    print(f"config: {cfg.path}")
+    print(f"providers: {', '.join(cfg.enabled_providers) or 'none enabled'}")
+    h = cfg.handover
+    print(f"handover: wrap up at {h.wrap_up_remaining:.0%} left, switch at {h.switch_remaining:.0%} left "
+          f"({', '.join(h.windows)})")
+    for role in cfg.roles.values():
+        print(f"\n{role.name:<13} {role.primary.describe()}")
+        for fb in role.fallbacks:
+            print(f"  fallback    {fb.describe()}")
+        if role.critic:
+            print(f"  critic      {role.critic.describe()}  (max {role.critic_rounds} rounds)")
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    if args.action == "path":
+        found = config_mod.find_config(args.config)
+        print(found if found else f"no config (create one with: agent-hopper init)")
+        return 0 if found else 1
+    cfg = _load_config(args)
+    if cfg is None:
+        print("no config found; create one with: agent-hopper init", file=sys.stderr)
+        return 1
+    if args.action == "show":
+        _summary(cfg)
+        return 0
+    issues = config_mod.validate(cfg)
+    if not issues:
+        print(f"{cfg.path}: ok")
+        return 0
+    print(f"{cfg.path}:")
+    _print_issues(issues)
+    return 1 if any(i.level == "error" for i in issues) else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-hopper", description=__doc__)
     parser.add_argument("--version", action="version", version=f"agent-hopper {__version__}")
+    parser.add_argument("--config", metavar="PATH", help="setup file (default: ./agent-hopper.toml, "
+                                                           "then ~/.config/agent-hopper/config.toml)")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    i = sub.add_parser("init", help="create a setup file (interactive)")
+    i.add_argument("--defaults", action="store_true", help="no questions: use recommended settings")
+    i.add_argument("--lead", metavar="PROVIDER", help="with --defaults: provider that runs the roles")
+    i.add_argument("--path", help=f"where to write (default: ./{config_mod.FILE_NAME})")
+    i.add_argument("--user", action="store_true", help=f"write the per-user file {config_mod.USER_CONFIG}")
+    i.add_argument("--force", action="store_true", help="overwrite an existing file")
+    i.set_defaults(func=cmd_init)
+
+    c = sub.add_parser("config", help="inspect the setup file")
+    c.add_argument("action", choices=["check", "show", "path"], help="check: validate; show: summary; path: location")
+    c.set_defaults(func=cmd_config)
 
     p = sub.add_parser("providers", help="list provider plugins")
     p.add_argument("--json", action="store_true")
