@@ -30,7 +30,8 @@ Kurmadan denemek için: `PYTHONPATH=src python3 -m agent_hopper ...`
 
 [examples/team.toml](examples/team.toml): ucuz Claude resepsiyonist, GPT-6.3 Astra
 staff engineer ve araştırmacı (lead), Claude Opus junior yazılımcı (mid), ucuz
-Claude basit işler (ffmpeg vb.); her rolün yedekleri ve lead için Opus kritiği.
+Claude basit işler (ffmpeg vb.; ffmpeg shell komutu olduğu için sadece bu rolde
+`access = "full"`); her rolün yedekleri ve lead için Opus kritiği.
 
 ## Kullanım
 

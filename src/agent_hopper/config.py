@@ -50,6 +50,23 @@ ROLES: dict[str, str] = {
     "simple": "mechanical subtasks (small code, scripts, commands)",
 }
 ROLES_WITH_CRITIC = ("lead", "mid", "simple")
+ROLES_WITH_ACCESS = ("lead", "mid", "simple")  # the receptionist and critics always run read-only
+ACCESS_LEVELS = ("read-only", "workspace-write", "full")  # least to most; same as run.ACCESS_LEVELS
+DEFAULT_ACCESS = "workspace-write"
+
+
+def effective_access(role_access: str | None, run_access: str | None) -> str:
+    """What one role may touch in a run.
+
+    A role's own `access` sets its level; a role without one uses the run's
+    --access (default workspace-write). An --access given on the command line
+    is also a ceiling: no role gets more than it, so `--access read-only`
+    always means nothing is written.
+    """
+    level = role_access or run_access or DEFAULT_ACCESS
+    if run_access and ACCESS_LEVELS.index(level) > ACCESS_LEVELS.index(run_access):
+        level = run_access
+    return level
 REQUIRED_ROLES = ("lead",)
 
 
@@ -85,6 +102,7 @@ class RoleConfig:
     fallbacks: list[AgentSpec] = field(default_factory=list)
     critic: AgentSpec | None = None
     critic_rounds: int = 2
+    access: str | None = None  # None: the run's --access (see effective_access)
 
 
 @dataclass
@@ -181,7 +199,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
             raise ConfigError(f"{where}: unknown role (known: {', '.join(ROLES)})")
         if not isinstance(raw, dict):
             raise ConfigError(f"{where}: expected a table")
-        allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds"}
+        allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds", "access"}
         extra = set(raw) - allowed
         if extra:
             raise ConfigError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
@@ -196,7 +214,13 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
         rounds = raw.get("critic_rounds", 2)
         if not isinstance(rounds, int) or isinstance(rounds, bool) or not 1 <= rounds <= 10:
             raise ConfigError(f"{where}.critic_rounds: expected a whole number from 1 to 10")
-        roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds)
+        access = raw.get("access")
+        if access is not None:
+            if name not in ROLES_WITH_ACCESS:
+                raise ConfigError(f"{where}.access: the {name} role always runs read-only")
+            if access not in ACCESS_LEVELS:
+                raise ConfigError(f"{where}.access: expected one of {', '.join(ACCESS_LEVELS)}, got {access!r}")
+        roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access)
     roles = {n: roles[n] for n in ROLES if n in roles}  # canonical order
 
     raw_h = data.get("handover") or {}
@@ -306,6 +330,10 @@ def validate(config: Config, providers: dict[str, Any] | None = None) -> list[Is
         if role.critic and role.critic.provider == role.primary.provider:
             warn(f"{where}.critic", "same provider as the actor; a different provider catches different mistakes")
 
+    for role in config.roles.values():
+        if role.access == "full":
+            warn(f"roles.{role.name}.access", "full access: this role's agents may run any command, "
+                                               "outside the sandbox on some providers")
     h = config.handover
     if h.switch_remaining > h.wrap_up_remaining:
         err("handover", "switch_remaining must not be above wrap_up_remaining "
@@ -365,6 +393,8 @@ def render(config: Config) -> str:
         if role.critic:
             out.append(f"critic = {role.critic.to_toml_inline()}")
             out.append(f"critic_rounds = {role.critic_rounds}")
+        if role.access:
+            out.append(f"access = {_q(role.access)}")
         out.append("")
     return "\n".join(out).rstrip() + "\n"
 

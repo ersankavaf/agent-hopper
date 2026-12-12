@@ -50,7 +50,11 @@ def lead_instructions(cfg: config_mod.Config) -> str:
         f"(it may appear as mcp__{SERVER_NAME}__{TOOL}):",
     ]
     for r in roles:
-        lines.append(f"- {r}: {config_mod.ROLES[r]} (agent: {cfg.roles[r].primary.describe()})")
+        rc = cfg.roles[r]
+        can = {"read-only": "can only read files", "workspace-write": "can edit files but cannot run commands",
+               "full": "can edit files and run shell commands (e.g. ffmpeg, tests)"}
+        access = can.get(config_mod.effective_access(rc.access, None), "")
+        lines.append(f"- {r}: {config_mod.ROLES[r]} (agent: {rc.primary.describe()}; {access})")
     lines += [
         "",
         "Rules for delegating:",
@@ -63,7 +67,8 @@ def lead_instructions(cfg: config_mod.Config) -> str:
     return "\n".join(lines)
 
 
-def server_spec(config_path: Path, workdir: Path, access: str) -> McpServer:
+def server_spec(config_path: Path, workdir: Path, max_access: str | None = None) -> McpServer:
+    """max_access: the run's --access, a ceiling for every subtask (None: roles use their own level)."""
     """How to launch this module as an MCP server for a lead agent's CLI."""
     package_root = str(Path(__file__).resolve().parent.parent)  # works without installing
     pythonpath = os.pathsep.join(p for p in (package_root, os.environ.get("PYTHONPATH")) if p)
@@ -71,7 +76,8 @@ def server_spec(config_path: Path, workdir: Path, access: str) -> McpServer:
         name=SERVER_NAME,
         command=sys.executable,
         args=("-m", "agent_hopper", "--config", str(Path(config_path).resolve()), "mcp-delegate",
-              "--cwd", str(Path(workdir).resolve()), "--access", access),
+              "--cwd", str(Path(workdir).resolve()),
+              *(("--max-access", max_access) if max_access else ())),
         env=(("PYTHONPATH", pythonpath),),
         tools=(TOOL,),
     )
@@ -101,7 +107,7 @@ def tool_definition(cfg: config_mod.Config) -> dict[str, Any]:
 SubtaskRunner = Callable[[str, str], tuple[bool, str]]  # (role, task) -> (ok, report text)
 
 
-def make_subtask_runner(cfg: config_mod.Config, workdir: Path, access: str) -> SubtaskRunner:
+def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str | None) -> SubtaskRunner:
     from . import registry
     from .review import ReviewedRunner
 
@@ -129,6 +135,8 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, access: str) -> S
                 log.write(f"» {text}\n")
                 log.flush()
 
+            access = config_mod.effective_access(rc.access, max_access)
+            log.write(f"» {role} access: {access}\n")
             runner = ReviewedRunner(rc, cfg.handover, providers, workdir=workdir, access=access,
                                     on_event=on_event, on_notice=on_notice)
             reviewed = runner.run(task)

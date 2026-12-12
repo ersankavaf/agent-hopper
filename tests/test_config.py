@@ -138,6 +138,38 @@ class ValidateTests(unittest.TestCase):
         self.assertIn(("error", "handover"), got)
 
 
+class AccessTests(unittest.TestCase):
+    def test_effective_access(self):
+        ea = config.effective_access
+        self.assertEqual(ea(None, None), "workspace-write")
+        self.assertEqual(ea("full", None), "full")             # the role's own level
+        self.assertEqual(ea(None, "full"), "full")             # the run's level for roles without one
+        self.assertEqual(ea("full", "read-only"), "read-only")  # --access is a ceiling
+        self.assertEqual(ea("read-only", "full"), "read-only")
+
+    def test_parse_render_and_errors(self):
+        cfg = load_text(GOOD.replace('[roles.simple]\nprovider = "alpha"', '[roles.simple]\nprovider = "alpha"\naccess = "full"'))
+        self.assertEqual(cfg.roles["simple"].access, "full")
+        self.assertEqual(load_text(render(cfg)).roles["simple"].access, "full")
+        warnings = [i for i in validate(cfg, PROVIDERS) if i.where == "roles.simple.access"]
+        self.assertEqual([w.level for w in warnings], ["warning"])
+        for bad in ('[roles.lead]\nprovider = "alpha"\naccess = "root"',
+                    '[roles.receptionist]\nprovider = "alpha"\naccess = "full"'):
+            with self.subTest(bad), self.assertRaises(ConfigError):
+                load_text(bad)
+
+    def test_delegate_server_passes_only_a_ceiling(self):
+        from agent_hopper import delegate
+        self.assertNotIn("--max-access", delegate.server_spec(Path("/c.toml"), Path("/w")).args)
+        args = delegate.server_spec(Path("/c.toml"), Path("/w"), "read-only").args
+        self.assertEqual(args[args.index("--max-access") + 1], "read-only")
+
+    def test_lead_is_told_what_each_role_may_do(self):
+        from agent_hopper import delegate
+        cfg = load_text(GOOD.replace('[roles.simple]\nprovider = "alpha"', '[roles.simple]\nprovider = "alpha"\naccess = "full"'))
+        self.assertIn("run shell commands", delegate.lead_instructions(cfg))
+
+
 class FindConfigTests(unittest.TestCase):
     def test_precedence(self):
         with tempfile.TemporaryDirectory() as d:
@@ -174,12 +206,14 @@ class WizardTests(unittest.TestCase):
             "", "2", "", "y",        # provider, model #2 (small), effort default, fallbacks
             # lead
             "beta", "", "", "y",     # provider beta, recommended model/effort, fallbacks
+            "",                      # access: run default
             "y", "", "", "", "4",    # critic: yes, provider default (alpha), model, effort, rounds
             # mid
             "", "", "medium", "n",   # no fallbacks
+            "",                      # access: run default
             "n",                     # no critic
             # simple
-            "", "", "", "y", "n",
+            "", "", "", "y", "full", "n",
             # handover
             "10%", "4%",
         ])
@@ -192,6 +226,7 @@ class WizardTests(unittest.TestCase):
         self.assertEqual(cfg.roles["mid"].fallbacks, [])
         self.assertEqual(cfg.roles["mid"].primary.effort, "medium")
         self.assertEqual(cfg.handover.wrap_up_remaining, 0.10)
+        self.assertEqual((cfg.roles["simple"].access, cfg.roles["lead"].access), ("full", None))
 
 
 class CodexModelTests(unittest.TestCase):

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from .config import (ROLES, ROLES_WITH_CRITIC, AgentSpec, Config, HandoverRules, ProviderSettings,
+from .config import (ACCESS_LEVELS, ROLES, ROLES_WITH_ACCESS, ROLES_WITH_CRITIC, AgentSpec, Config, HandoverRules, ProviderSettings,
                      RoleConfig, ConfigError, parse_fraction)
 from .providers.base import Provider
 
@@ -107,6 +107,14 @@ def interactive(providers: dict[str, Provider], ask: Ask, say: Say) -> Config:
             if not _yes(ask("    use these fallbacks? (y/n)", "y")):
                 fallbacks = []
 
+        access = None
+        if tier in ROLES_WITH_ACCESS:
+            hint = "full lets it run shell commands such as ffmpeg"
+            answer = ask(f"    access (read-only / workspace-write / full; empty = run default; {hint})", "").strip()
+            if answer and answer not in ACCESS_LEVELS:
+                raise ConfigError(f"access must be one of {', '.join(ACCESS_LEVELS)}, got {answer!r}")
+            access = answer or None
+
         critic, rounds = None, 2
         if tier in ROLES_WITH_CRITIC:
             want = _yes(ask("    add a critic that reviews this role's work? (y/n)",
@@ -118,7 +126,7 @@ def interactive(providers: dict[str, Provider], ask: Ask, say: Say) -> Config:
                 if not rounds_raw.isdigit() or not 1 <= int(rounds_raw) <= 10:
                     raise ConfigError(f"review rounds must be a number from 1 to 10, got {rounds_raw!r}")
                 rounds = int(rounds_raw)
-        roles[tier] = RoleConfig(tier, primary, fallbacks, critic, rounds)
+        roles[tier] = RoleConfig(tier, primary, fallbacks, critic, rounds, access)
 
     say("\n[handover]")
     h = defaults.handover

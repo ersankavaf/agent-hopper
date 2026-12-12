@@ -48,8 +48,11 @@ effort = "medium"
 fallbacks = [{ provider = "codex", model = "gpt-6.2-sol", effort = "medium" }]
 
 # Simple: mechanical jobs (ffmpeg commands, renames, small scripts).
+# Only this role gets full access, because ffmpeg is a shell command; the others
+# stay on workspace-write (edit files, no shell for Claude).
 [roles.simple]
 provider = "claude"
 model = "haiku"
 effort = "low"
 fallbacks = [{ provider = "antigravity", model = "gemini-4-hydrogen-low" }]
+access = "full"

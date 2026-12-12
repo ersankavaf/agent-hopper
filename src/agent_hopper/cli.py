@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -171,6 +172,8 @@ def _summary(cfg: config_mod.Config) -> None:
             print(f"  fallback    {fb.describe()}")
         if role.critic:
             print(f"  critic      {role.critic.describe()}  (max {role.critic_rounds} rounds)")
+        if role.name in config_mod.ROLES_WITH_ACCESS:
+            print(f"  access      {role.access or f'run default ({config_mod.DEFAULT_ACCESS} unless --access)'}")
 
 
 def cmd_config(args: argparse.Namespace) -> int:
@@ -257,10 +260,11 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     _, prompt = _read_prompt(args)
     request = run_mod.RunRequest(prompt=prompt, workdir=Path(args.cwd or "."), model=spec.model,
-                                 effort=spec.effort, access=args.access, resume=args.resume,
+                                 effort=spec.effort, access=args.access or config_mod.DEFAULT_ACCESS,
+                                 resume=args.resume,
                                  system_prompt=args.system, timeout=args.timeout)
     if not args.json:
-        print(f"· {spec.describe()} access={args.access} in {request.workdir.resolve()}", file=sys.stderr)
+        print(f"· {spec.describe()} access={request.access} in {request.workdir.resolve()}", file=sys.stderr)
     agent_run = provider.run(request)
     errors_shown: set[str] = set()
     try:
@@ -329,12 +333,11 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
         raise SystemExit(f"error: the config has no [roles.{role_name}]")
     role = cfg.roles[role_name]
     if args.no_handover:
-        role = config_mod.RoleConfig(role.name, role.primary, [], role.critic, role.critic_rounds)
+        role = dataclasses.replace(role, fallbacks=[])
     if args.model or args.effort:  # overrides apply to the primary agent only
         p = role.primary
-        role = config_mod.RoleConfig(role.name, config_mod.AgentSpec(p.provider, args.model or p.model,
-                                                                     args.effort or p.effort),
-                                     role.fallbacks, role.critic, role.critic_rounds)
+        role = dataclasses.replace(role, primary=config_mod.AgentSpec(p.provider, args.model or p.model,
+                                                                      args.effort or p.effort))
 
     def on_event(spec, event):
         if args.json:
@@ -350,14 +353,17 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
                   "it will do every subtask itself")
     elif role.name == "lead" and not args.no_delegate and delegate_mod.delegate_roles(cfg):
         system = delegate_mod.lead_instructions(cfg) + (f"\n\n{args.system}" if args.system else "")
-        servers = [delegate_mod.server_spec(cfg.path, workdir, args.access)]
+        servers = [delegate_mod.server_spec(cfg.path, workdir, args.access)]  # args.access: ceiling or None
         on_notice("lead can delegate to: " + ", ".join(delegate_mod.delegate_roles(cfg)))
 
+    access = config_mod.effective_access(role.access, args.access)
+    on_notice(f"{role.name} access: {access}" + (" (from the config)" if role.access and access == role.access
+                                                  else ""))
     if role.critic and not args.no_review:
         on_notice(f"{role.name} work will be reviewed by {role.critic.describe()} "
                   f"(up to {role.critic_rounds} round(s))")
     runner = review_mod.ReviewedRunner(
-        role, cfg.handover, providers, workdir=workdir, access=args.access,
+        role, cfg.handover, providers, workdir=workdir, access=access,
         timeout=args.timeout, poll_interval=args.quota_poll, system_prompt=system, mcp_servers=servers,
         on_event=on_event, on_notice=on_notice)
     try:
@@ -400,7 +406,7 @@ def cmd_mcp_delegate(args: argparse.Namespace) -> int:
     workdir = Path(args.cwd).resolve()
     nested = bool(os.environ.get(delegate_mod.SUBTASK_ENV))
     os.environ[delegate_mod.SUBTASK_ENV] = "1"  # inherited by every agent a subtask starts
-    delegate_mod.serve(cfg, delegate_mod.make_subtask_runner(cfg, workdir, args.access), nested=nested)
+    delegate_mod.serve(cfg, delegate_mod.make_subtask_runner(cfg, workdir, args.max_access), nested=nested)
     return 0
 
 
@@ -426,8 +432,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--provider", help="run this provider directly instead of a configured role")
     r.add_argument("--model", help="override the model")
     r.add_argument("--effort", help="override the effort level")
-    r.add_argument("--access", default="workspace-write", choices=list(run_mod.ACCESS_LEVELS),
-                   help="what the agent may touch (default: workspace-write)")
+    r.add_argument("--access", choices=list(run_mod.ACCESS_LEVELS),
+                   help="what agents may touch. With a config this is the level for roles without their own "
+                        "`access`, and a ceiling for all roles (default: each role's access, else workspace-write)")
     r.add_argument("--cwd", help="working directory for the agent (default: current)")
     r.add_argument("--resume", metavar="SESSION_ID", help="continue a previous session of the same provider")
     r.add_argument("--system", metavar="TEXT", help="extra instructions appended to the system prompt")
@@ -446,7 +453,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     m = sub.add_parser("mcp-delegate", help=argparse.SUPPRESS)  # started by the lead agent's CLI
     m.add_argument("--cwd", required=True)
-    m.add_argument("--access", default="workspace-write", choices=list(run_mod.ACCESS_LEVELS))
+    m.add_argument("--max-access", choices=list(run_mod.ACCESS_LEVELS))
     m.set_defaults(func=cmd_mcp_delegate)
 
     c = sub.add_parser("config", help="inspect the setup file")

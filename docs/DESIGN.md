@@ -56,6 +56,15 @@ critic_rounds = 2
 
 - Roller: `receptionist`, `lead` (zorunlu), `mid`, `simple`. Kritik sadece
   lead/mid/simple'da.
+- **Rol başına erişim:** `[roles.<ad>] access = "read-only" | "workspace-write" | "full"`
+  (lead/mid/simple). Kuralı `config.effective_access`: rolün kendi `access`'i
+  seviyesini belirler; olmayan roller çalıştırmanın `--access`'ini (varsayılan
+  `workspace-write`) kullanır; komut satırında verilen `--access` ayrıca bir
+  **üst sınırdır**, hiçbir rol onu aşamaz (`--access read-only` = hiçbir şey
+  yazılmaz). Resepsiyonist, kritikler ve devir notu her zaman salt okunur.
+  Delege edilen alt işler de kendi rollerinin seviyesini alır; lead'e her rolün
+  ne yapabildiği (örn. "shell komutu çalıştırabilir") söylenir. `full` için
+  `config check` uyarı verir. Örnek: ffmpeg için sadece `simple` rolüne `full`.
 - Eşikler **kalan** kota olarak yazılır ("%5 kala"), çünkü kullanıcı öyle düşünüyor.
 - `fallbacks` sıralıdır: devirde kotası olan ilk yedek seçilir.
 - İki aşamalı kontrol: `parse` dosyanın şeklini (yazım hataları, bilinmeyen
