@@ -1,0 +1,55 @@
+# Example team: a cheap Claude receptionist, GPT-6.3 Astra as staff engineer and
+# researcher (lead), Claude Opus as junior developer (mid), and a cheap Claude for
+# simple jobs such as ffmpeg video edits. Copy it next to your project as
+# agent-hopper.toml, then check it with: agent-hopper config check
+version = 1
+
+[providers.claude]
+enabled = true
+
+[providers.codex]
+enabled = true
+
+[providers.antigravity]
+enabled = true
+
+# Wrap up when 5% of a quota window is left, hand over at 3%.
+[handover]
+wrap_up_remaining = "5%"
+switch_remaining = "3%"
+windows = ["five_hour", "weekly"]
+
+# Receptionist: reads every request and sends it to lead, mid or simple.
+[roles.receptionist]
+provider = "claude"
+model = "haiku"
+effort = "low"
+fallbacks = [{ provider = "antigravity", model = "gemini-4-hydrogen-low" }]
+
+# Lead = staff engineer + researcher: understands the problem, researches,
+# designs, splits the work and reviews it. Claude Opus checks its work.
+[roles.lead]
+provider = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+fallbacks = [
+  { provider = "claude", model = "opus", effort = "high" },
+  { provider = "antigravity", model = "gemini-4-hydrogen-xhigh" },
+]
+critic = { provider = "claude", model = "opus", effort = "high" }
+critic_rounds = 2
+
+# Mid = junior developer: writes the code the lead hands over.
+# "opus" is the alias for the latest Opus (Opus 5.5).
+[roles.mid]
+provider = "claude"
+model = "opus"
+effort = "medium"
+fallbacks = [{ provider = "codex", model = "gpt-6.2-sol", effort = "medium" }]
+
+# Simple: mechanical jobs (ffmpeg commands, renames, small scripts).
+[roles.simple]
+provider = "claude"
+model = "haiku"
+effort = "low"
+fallbacks = [{ provider = "antigravity", model = "gemini-4-hydrogen-low" }]

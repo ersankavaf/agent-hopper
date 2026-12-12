@@ -26,6 +26,12 @@ uv tool install -e .     # ya da: pipx install -e .
 
 Kurmadan denemek için: `PYTHONPATH=src python3 -m agent_hopper ...`
 
+## Örnek ekip
+
+[examples/team.toml](examples/team.toml): ucuz Claude resepsiyonist, GPT-6.3 Astra
+staff engineer ve araştırmacı (lead), Claude Opus junior yazılımcı (mid), ucuz
+Claude basit işler (ffmpeg vb.); her rolün yedekleri ve lead için Opus kritiği.
+
 ## Kullanım
 
 ```bash
