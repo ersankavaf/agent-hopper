@@ -20,6 +20,7 @@ ENTRY_POINT_GROUP = "agent_hopper.providers"
 _BUILTINS = {
     "claude": "agent_hopper.providers.claude:ClaudeProvider",
     "codex": "agent_hopper.providers.codex:CodexProvider",
+    "qwen": "agent_hopper.providers.qwen:QwenProvider",
 }
 
 _runtime: dict[str, type[Provider]] = {}

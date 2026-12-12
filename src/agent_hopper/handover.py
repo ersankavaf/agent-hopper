@@ -114,7 +114,8 @@ class Activity:
     messages: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
-    _WRITE_TOOLS = ("Write", "Edit", "NotebookEdit", "MultiEdit")
+    # Claude Code and Qwen Code tool names; Codex reports file_change results instead.
+    _WRITE_TOOLS = ("Write", "Edit", "NotebookEdit", "MultiEdit", "write_file", "edit", "replace", "notebook_edit")
 
     def add(self, event: AgentEvent) -> None:
         if event.kind == TOOL_CALL:

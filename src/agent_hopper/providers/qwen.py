@@ -1,0 +1,117 @@
+"""Qwen Code provider (Alibaba's `qwen` CLI, npm @qwen-code/qwen-code).
+
+Sign-in happens inside `qwen` itself (`/auth`): a Qwen account with a
+chat.qwen.ai Plus/Pro subscription, or an Alibaba Cloud Coding Plan. The free
+Qwen OAuth tier ended on 2026-04-15.
+
+Headless runs use `qwen "<prompt>" --output-format stream-json`, whose events
+follow the same shape as Claude Code's stream-json (system/assistant/user/
+result), so the Claude parser is reused. Differences handled here:
+- errors come in `result.error.message` instead of `result.result`
+- tool names are Qwen's own (read_file, write_file, edit, run_shell_command, ...)
+- there is no effort flag, and no command that reports remaining quota, so
+  handover for Qwen relies on the quota error at the end of a run
+
+Checked against qwen 0.29.10.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from ..quota import QuotaReport
+from ..run import AgentEvent, JsonlAgentRun, RunRequest, RunState
+from . import claude
+from .base import AgentCheck, ModelInfo, Provider, Recommendation
+
+READ_TOOLS = ("read_file", "read_many_files", "glob", "grep_search", "list_directory")
+WRITE_TOOLS = ("write_file", "edit", "replace", "notebook_edit")
+
+# request.access -> Qwen approval flags. In headless mode a tool that needs
+# approval and is not allowed is refused, so a run never waits for a person.
+_ACCESS = {
+    "read-only": ("default", READ_TOOLS),
+    "workspace-write": ("auto-edit", READ_TOOLS),  # auto-edit approves file edits, not shell
+    "full": ("yolo", ()),
+}
+_LIMIT_HINTS = ("quota", "rate limit", "429", "usage limit", "limit exceeded", "insufficient balance",
+                "free tier")
+
+MODELS = [
+    ModelInfo("qwen4-max", "Qwen4-Max", "Alibaba's flagship (Nov 2026), 1M context"),
+    ModelInfo("qwen3.8-max", "Qwen3.8-Max", "previous flagship"),
+    ModelInfo("qwen3.8-flash", "Qwen3.8-Flash", "fast and cheap"),
+    ModelInfo("coder-model", "Qwen account default", "the model behind a Qwen account sign-in"),
+]
+_RECOMMENDED = {
+    "lead": Recommendation("qwen4-max", None),
+    "mid": Recommendation("qwen3.8-max", None),
+    "simple": Recommendation("qwen3.8-flash", None),
+    "receptionist": Recommendation("qwen3.8-flash", None),
+}
+
+
+def build_run_command(req: RunRequest) -> list[str]:
+    prompt = (" " + req.prompt) if req.prompt.startswith("-") else req.prompt
+    # The prompt goes first: --allowed-tools takes a list and would swallow it.
+    args = ["qwen", prompt, "--output-format", "stream-json"]
+    if req.model:
+        args += ["--model", req.model]
+    if req.resume:
+        args += ["--resume", req.resume]
+    if req.system_prompt:
+        args += ["--append-system-prompt", req.system_prompt]
+    mode, allowed = _ACCESS[req.access]
+    allowed = list(allowed)
+    if req.mcp_servers:
+        servers = {s.name: {"command": s.command, "args": list(s.args), "env": dict(s.env),
+                            "timeout": s.tool_timeout_s * 1000, "trust": True}
+                   for s in req.mcp_servers}
+        args += ["--mcp-config", json.dumps({"mcpServers": servers})]
+        allowed += [f"mcp__{s.name}__{t}" for s in req.mcp_servers for t in s.tools]
+    args += ["--approval-mode", mode]
+    for tool in allowed:
+        args += ["--allowed-tools", tool]
+    return args
+
+
+def parse_stream_line(event: dict[str, Any], state: RunState) -> list[AgentEvent]:
+    if event.get("type") == "result" and event.get("is_error"):
+        message = (event.get("error") or {}).get("message")
+        if message and not event.get("result"):
+            event = {**event, "result": message}
+    out = claude.parse_stream_line(event, state)
+    res = state.result
+    if res.error and not res.quota_exhausted and any(h in res.error.lower() for h in _LIMIT_HINTS):
+        res.quota_exhausted = True
+    return out
+
+
+class QwenProvider(Provider):
+    name = "qwen"
+    display_name = "Qwen Code"
+    executable = "qwen"
+
+    def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
+        if not self.is_installed():
+            return QuotaReport(self.name, error="qwen CLI not found on PATH")
+        # Qwen Code has no command that prints remaining quota. Handover still
+        # works: a run that hits the limit is flagged quota_exhausted.
+        return QuotaReport(self.name, source="none", error="Qwen Code does not report remaining quota")
+
+    def list_models(self) -> list[ModelInfo]:
+        return list(MODELS)
+
+    def recommend(self, tier: str) -> Recommendation | None:
+        return _RECOMMENDED.get(tier)
+
+    def check_agent(self, model: str | None, effort: str | None) -> list[AgentCheck]:
+        checks = [c for c in super().check_agent(model, None)]  # Qwen has no effort levels to check
+        if effort:
+            checks.append(AgentCheck("warning", "Qwen Code has no effort setting; the effort is ignored"))
+        return checks
+
+    def run(self, request: RunRequest) -> JsonlAgentRun:
+        return JsonlAgentRun(self.name, build_run_command(request), parse_stream_line,
+                             cwd=request.workdir, timeout=request.timeout)

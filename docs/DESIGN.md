@@ -215,6 +215,23 @@ Erişim seviyeleri (gerçek CLI'larla denendi):
   HANDOFF paketi gerekir.
 - Codex'te sistem prompt'u bayrağı yok; ek talimat prompt'un başına eklenir.
 
+## Sağlayıcılar
+
+| Plugin | CLI | Giriş | Kota okuma | Effort | Not |
+|---|---|---|---|---|---|
+| `claude` | Claude Code | Claude Pro/Max | `/usage` + akış | var | |
+| `codex` | Codex CLI | ChatGPT Plus/Pro | app-server | var | model listesi canlı |
+| `qwen` | Qwen Code (`@qwen-code/qwen-code`) | Qwen hesabı (chat.qwen.ai Plus/Pro) ya da Alibaba Coding Plan, `qwen` içinde `/auth` | **yok** | yok | Bedava Qwen OAuth 2026-04-15'te kapandı |
+
+**Qwen Code** (0.29.10 ile kontrol edildi): stream-json çıktısı Claude Code'unkiyle
+aynı yapıda, bu yüzden Claude parser'ı yeniden kullanılıyor; hatalar
+`result.error.message`'da geliyor. Erişim: `read-only` → `--approval-mode default`
++ okuma araçları izinli, `workspace-write` → `auto-edit` (dosya düzenleme var,
+shell yok), `full` → `yolo`. MCP sunucuları `--mcp-config` ile, `trust: true`
+ve araç izin listesiyle veriliyor. Kalan kotayı söyleyen bir komutu olmadığı
+için kota "bilinmiyor" sayılır; devir, çalışmanın sonundaki kota hatasıyla tetiklenir.
+Qwen4-Max'in hangi giriş türüyle kullanılabildiği henüz denenmedi.
+
 ## Kota okuma (araştırıldı ve doğrulandı, 2026-12-12)
 
 İki CLI'da da kalan kota **resmi CLI'ın kendi çıktısından**, API key olmadan

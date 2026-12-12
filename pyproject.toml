@@ -18,6 +18,7 @@ agent-hopper = "agent_hopper.cli:main"
 [project.entry-points."agent_hopper.providers"]
 claude = "agent_hopper.providers.claude:ClaudeProvider"
 codex = "agent_hopper.providers.codex:CodexProvider"
+qwen = "agent_hopper.providers.qwen:QwenProvider"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_hopper"]
