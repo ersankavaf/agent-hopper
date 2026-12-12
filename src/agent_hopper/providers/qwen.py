@@ -11,6 +11,8 @@ result), so the Claude parser is reused. Differences handled here:
 - tool names are Qwen's own (read_file, write_file, edit, run_shell_command, ...)
 - there is no effort flag, and no command that reports remaining quota, so
   handover for Qwen relies on the quota error at the end of a run
+- `--model` only accepts models configured in ~/.qwen/settings.json; any other
+  name is silently replaced by the default, so the model list is read from there
 
 Checked against qwen 0.29.10.
 """
@@ -18,10 +20,12 @@ Checked against qwen 0.29.10.
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from typing import Any
 
 from ..quota import QuotaReport
-from ..run import AgentEvent, JsonlAgentRun, RunRequest, RunState
+from ..run import MESSAGE, AgentEvent, JsonlAgentRun, RunRequest, RunState
 from . import claude
 from .base import AgentCheck, ModelInfo, Provider, Recommendation
 
@@ -38,6 +42,7 @@ _ACCESS = {
 _LIMIT_HINTS = ("quota", "rate limit", "429", "usage limit", "limit exceeded", "insufficient balance",
                 "free tier")
 
+# Used only for a Qwen account sign-in, whose models are not listed in settings.json.
 MODELS = [
     ModelInfo("qwen4-max", "Qwen4-Max", "Alibaba's flagship (Nov 2026), 1M context"),
     ModelInfo("qwen3.8-max", "Qwen3.8-Max", "previous flagship"),
@@ -50,6 +55,36 @@ _RECOMMENDED = {
     "simple": Recommendation("qwen3.8-flash", None),
     "receptionist": Recommendation("qwen3.8-flash", None),
 }
+
+
+def _qwen_home() -> Path:
+    return Path(os.environ.get("QWEN_HOME") or Path.home() / ".qwen")
+
+
+def read_settings(home: Path | None = None) -> dict[str, Any]:
+    try:
+        return json.loads(((home or _qwen_home()) / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def configured_models(settings: dict[str, Any]) -> tuple[list[ModelInfo], str | None]:
+    """The models the user's own Qwen Code setup can use, and its default.
+
+    Qwen Code only accepts --model values from its configured providers; any
+    other name is silently ignored and the default model is used instead.
+    """
+    default = (settings.get("model") or {}).get("name") or None
+    models: dict[str, ModelInfo] = {}
+    for provider, entries in (settings.get("modelProviders") or {}).items():
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, dict) and entry.get("id"):
+                models[entry["id"]] = ModelInfo(entry["id"], entry.get("name") or entry["id"],
+                                                f"configured {provider} provider")
+    if default and default not in models:
+        models[default] = ModelInfo(default, default, "default model in settings.json")
+    ordered = sorted(models.values(), key=lambda m: m.id != default)  # default first
+    return ordered, default
 
 
 def build_run_command(req: RunRequest) -> list[str]:
@@ -82,6 +117,8 @@ def parse_stream_line(event: dict[str, Any], state: RunState) -> list[AgentEvent
         if message and not event.get("result"):
             event = {**event, "result": message}
     out = claude.parse_stream_line(event, state)
+    # Qwen also prints API errors as an assistant message; the result event reports them.
+    out = [e for e in out if not (e.kind == MESSAGE and e.text.lstrip().startswith("[API Error"))]
     res = state.result
     if res.error and not res.quota_exhausted and any(h in res.error.lower() for h in _LIMIT_HINTS):
         res.quota_exhausted = True
@@ -100,16 +137,40 @@ class QwenProvider(Provider):
         # works: a run that hits the limit is flagged quota_exhausted.
         return QuotaReport(self.name, source="none", error="Qwen Code does not report remaining quota")
 
+    def __init__(self, runner=None, *, home: Path | None = None) -> None:
+        super().__init__(runner)
+        self._home = home
+
+    def _setup(self) -> tuple[list[ModelInfo], str | None, str | None]:
+        settings = read_settings(self._home)
+        auth = ((settings.get("security") or {}).get("auth") or {}).get("selectedType")
+        models, default = configured_models(settings)
+        return models, default, auth
+
     def list_models(self) -> list[ModelInfo]:
-        return list(MODELS)
+        models, _, _ = self._setup()
+        return models or list(MODELS)
 
     def recommend(self, tier: str) -> Recommendation | None:
+        models, default, _ = self._setup()
+        if models:  # a custom provider setup: its default is the only safe pick
+            return Recommendation(default or models[0].id, None)
         return _RECOMMENDED.get(tier)
 
     def check_agent(self, model: str | None, effort: str | None) -> list[AgentCheck]:
-        checks = [c for c in super().check_agent(model, None)]  # Qwen has no effort levels to check
+        checks: list[AgentCheck] = []
+        models, default, auth = self._setup()
+        if model and models and model not in {m.id for m in models}:
+            # Not a mere stale list: qwen would silently run its default model instead.
+            checks.append(AgentCheck("error", f"model '{model}' is not configured in Qwen Code "
+                                              f"(~/.qwen/settings.json); qwen would silently use "
+                                              f"'{default}' instead. Configured: {', '.join(m.id for m in models)}"))
+        elif model and not models:
+            checks += super().check_agent(model, None)
         if effort:
             checks.append(AgentCheck("warning", "Qwen Code has no effort setting; the effort is ignored"))
+        if auth is None:
+            checks.append(AgentCheck("warning", "Qwen Code is not signed in; run `qwen` and use /auth"))
         return checks
 
     def run(self, request: RunRequest) -> JsonlAgentRun:

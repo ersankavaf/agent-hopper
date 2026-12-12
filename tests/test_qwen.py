@@ -4,7 +4,9 @@ sign-in; the other lines follow its Claude-compatible stream-json shape."""
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from agent_hopper import registry
 from agent_hopper.handover import Activity
@@ -50,6 +52,13 @@ class ParseTests(unittest.TestCase):
         self.assertFalse(res.quota_exhausted)  # not signed in is not a quota problem
         self.assertEqual(events[-1].kind, ERROR)
 
+    def test_api_error_is_reported_once(self):
+        err = "[API Error: 404 This model is unavailable for free.]"
+        events, res = parse([{"type": "assistant", "message": {"content": [{"type": "text", "text": err}]}},
+                             {**NO_AUTH, "error": {"message": err}}])
+        self.assertEqual([e.kind for e in events], [ERROR])
+        self.assertFalse(res.quota_exhausted)  # a missing model is not a quota problem
+
     def test_quota_error(self):
         _, res = parse([{**NO_AUTH, "error": {"message": "Error 429: Free allocated quota exceeded."}}])
         self.assertTrue(res.quota_exhausted)
@@ -79,15 +88,45 @@ class CommandTests(unittest.TestCase):
         self.assertIn("mcp__agent_hopper__delegate", [cmd[i + 1] for i, a in enumerate(cmd) if a == "--allowed-tools"])
 
 
+OPENROUTER_SETTINGS = {  # shape of a real ~/.qwen/settings.json (OpenRouter sign-in), key removed
+    "env": {"OPENROUTER_API_KEY": "x"},
+    "modelProviders": {"openai": [
+        {"id": "z-ai/glm-4.5-air:free", "name": "[OpenRouter] z-ai/glm-4.5-air:free",
+         "baseUrl": "https://openrouter.ai/api/v1", "envKey": "OPENROUTER_API_KEY"},
+        {"id": "openai/gpt-oss-120b:free", "name": "[OpenRouter] openai/gpt-oss-120b:free"}]},
+    "security": {"auth": {"selectedType": "openai"}},
+    "model": {"name": "z-ai/glm-4.5-air:free"},
+}
+
+
 class ProviderTests(unittest.TestCase):
-    def test_registered_and_checks(self):
+    def provider(self, settings):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        if settings is not None:
+            Path(tmp.name, "settings.json").write_text(json.dumps(settings))
+        return qwen.QwenProvider(home=Path(tmp.name))
+
+    def test_registered(self):
         self.assertIs(registry.get("qwen"), qwen.QwenProvider)
-        p = qwen.QwenProvider()
+        self.assertFalse(self.provider({}).read_quota().ok)  # quota is not reported: reads as unknown
+
+    def test_models_come_from_the_users_settings(self):
+        p = self.provider(OPENROUTER_SETTINGS)
+        self.assertEqual([m.id for m in p.list_models()], ["z-ai/glm-4.5-air:free", "openai/gpt-oss-120b:free"])
+        self.assertEqual(p.recommend("lead").model, "z-ai/glm-4.5-air:free")
+        self.assertEqual(p.check_agent("openai/gpt-oss-120b:free", None), [])
+        bad = p.check_agent("qwen4-max", "high")
+        self.assertEqual([c.level for c in bad], ["error", "warning"])  # silently ignored model; effort ignored
+        self.assertIn("silently", bad[0].message)
+
+    def test_qwen_account_uses_the_built_in_list(self):
+        p = self.provider({"security": {"auth": {"selectedType": "qwen-oauth"}}})
         self.assertEqual(p.recommend("lead").model, "qwen4-max")
-        levels = [c.level for c in p.check_agent("qwen4-max", "high")]
-        self.assertEqual(levels, ["warning"])  # effort ignored, not an error
         self.assertEqual([c.level for c in p.check_agent("qwen9-ultra", None)], ["warning"])
-        self.assertFalse(p.read_quota().ok)  # quota is not reported, so it reads as unknown
+
+    def test_not_signed_in(self):
+        self.assertIn("not signed in", self.provider(None).check_agent(None, None)[0].message)
 
 
 if __name__ == "__main__":

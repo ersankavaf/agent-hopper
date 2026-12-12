@@ -230,7 +230,12 @@ aynı yapıda, bu yüzden Claude parser'ı yeniden kullanılıyor; hatalar
 shell yok), `full` → `yolo`. MCP sunucuları `--mcp-config` ile, `trust: true`
 ve araç izin listesiyle veriliyor. Kalan kotayı söyleyen bir komutu olmadığı
 için kota "bilinmiyor" sayılır; devir, çalışmanın sonundaki kota hatasıyla tetiklenir.
-Qwen4-Max'in hangi giriş türüyle kullanılabildiği henüz denenmedi.
+Qwen Code `--model`'a sadece `~/.qwen/settings.json`'da tanımlı modelleri kabul
+ediyor; başka bir adı **sessizce yok sayıp** varsayılan modeli kullanıyor. Bu yüzden
+plugin model listesini oradan okuyor ve tanımsız bir modeli hata olarak raporluyor
+(Qwen hesabıyla girişte, modeller ayarlarda listelenmediği için yerleşik liste kullanılır).
+Qwen Code OpenRouter gibi OpenAI uyumlu sağlayıcılarla da giriş yapabiliyor; o
+durumda "Qwen" plugin'i aslında o sağlayıcının modellerini çalıştırır.
 
 ## Kota okuma (araştırıldı ve doğrulandı, 2026-12-12)
 
