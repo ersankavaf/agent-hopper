@@ -1,0 +1,176 @@
+# agent-hopper — Tasarım taslağı
+
+> Durum: fikir aşaması. Bu belge hedefleri ve ilk kararları toplar; kod henüz yok.
+
+## Amaç
+
+Kullanıcının **zaten ödediği abonelikleri** (ör. Claude Pro, ChatGPT Plus) API key
+kullanmadan, resmi CLI'lar (`claude`, `codex`, …) üzerinden birlikte çalıştırmak:
+
+- Pahalı/zeki model düşünür, tasarlar, yönetir.
+- Ucuz modeller basit ve orta düzey işleri yapar.
+- Bir sağlayıcının kotası bitmeden iş, diğer sağlayıcıya kayıpsız devredilir.
+
+## Kurulum (kullanıcının baştan seçtikleri)
+
+1. **Sağlayıcılar:** Aboneliği olan araçlar (ör. Claude + Codex).
+2. **Seviyeler:** Her seviye için sağlayıcı, model ve effort seviyesi.
+
+   | Seviye | Görev | Örnek |
+   |---|---|---|
+   | Resepsiyonist | Kullanıcıyla konuşur, işi doğru seviyeye yönlendirir | ucuz, hızlı model |
+   | Lead | Problemi bulur, tasarlar, işi böler, gerekirse kod yazar, sonuçları yorumlar | en güçlü model, yüksek effort |
+   | Orta | Orta zorlukta alt işler | orta model |
+   | Basit | Mekanik işler (küçük kod, script, ffmpeg komutu vb.) | en ucuz model |
+
+3. **Aktör–kritik:** Her seviye için isteğe bağlı (lead, orta, basit).
+4. **Devir kuralları:** Kota eşikleri (ör. "%5'te toparla", "%3'te bırak") ve
+   her seviye için yedek sağlayıcı.
+
+## Akış
+
+```
+Kullanıcı ──▶ Resepsiyonist ──▶ Lead / Orta / Basit
+                                  │
+                         Lead işi böler, alt işleri
+                         doğrudan Orta / Basit'e verir
+                         (resepsiyoniste geri dönmeden)
+```
+
+- Resepsiyonist sadece **kullanıcıdan gelen** işi yönlendirir.
+- Agent'lar arası iş ataması doğrudan yapılır; işi bölen agent, alt işin
+  hangi seviyeye gideceğine kendisi karar verir.
+
+## Aktör–kritik
+
+- **Aktör** işi yapar (tasarım, kod, plan).
+- **Kritik** aktörün çıktısını inceler, itirazlarını yazar; aktör düzeltir.
+- Ideal olarak aktör ve kritik **farklı sağlayıcılardan** olur
+  (ör. Claude tasarlar, Codex eleştirir); farklı modeller farklı hataları yakalar.
+- Döngü sınırı gerekir (ör. en fazla N tur ya da kritik "onay" diyene kadar).
+
+## Kota dolunca devir (handover)
+
+1. Agent'ın kalan kotası izlenir.
+2. "Toparla" eşiğine gelince agent yeni iş almayı bırakır ve durumu yazar.
+3. "Bırak" eşiğinde iş, aynı seviyedeki yedek sağlayıcıya geçer.
+
+Devir paketi:
+
+- `HANDOFF.md`: hedef, verilen kararlar ve gerekçeleri, yapılanlar,
+  kalan adımlar, açık sorular, dokunulan dosyalar.
+- **git commit / branch:** kodun tam hâli; yeni agent diff'i de görebilir.
+- Görev listesinin makine tarafından okunur hâli (ör. `tasks.json`), böylece
+  orkestratör yarım kalan alt işleri yeniden atayabilir.
+
+## Mimari: her şey plugin
+
+Sistem belirli sağlayıcılara bağlı değildir. Her AI servisi bir **provider plugin**'i
+olarak eklenir (`agent_hopper.providers` entry-point grubu); Claude ve Codex de
+aynı yoldan yüklenen yerleşik plugin'lerdir. Ayrıntılar: [PLUGINS.md](PLUGINS.md).
+
+```
+src/agent_hopper/
+  quota.py            sağlayıcıdan bağımsız kota modeli (QuotaWindow, QuotaReport)
+  registry.py         plugin keşfi, doğrulama, sürüm kontrolü
+  proc.py             subprocess ve JSON-RPC yardımcıları (testte sahtelenebilir)
+  providers/base.py   Provider sözleşmesi (API_VERSION)
+  providers/claude.py
+  providers/codex.py
+  cli.py              agent-hopper providers | quota
+```
+
+Orkestratörün geri kalanı (resepsiyonist, seviyeler, aktör–kritik, devir)
+yalnızca `Provider` sözleşmesini ve `QuotaReport`'u bilir; hangi sağlayıcı
+olduğunu bilmez. Sözleşme ileride `run`, `models`, `resume` gibi isteğe bağlı
+metotlarla büyür.
+
+## Kota okuma (araştırıldı ve doğrulandı, 2026-12-12)
+
+İki CLI'da da kalan kota **resmi CLI'ın kendi çıktısından**, API key olmadan
+okunabiliyor. Test edilen sürümler: Claude Code 2.1.340, codex-cli 0.177.1.
+
+### Claude Code
+
+**Ana yol: `claude -p --output-format stream-json --verbose`.** Headless çalışırken
+akışta `rate_limit_event` mesajı geliyor (gerçek çıktı, kısaltılmış):
+
+```json
+{"type":"rate_limit_event","rate_limit_info":{
+  "status":"allowed","rateLimitType":"five_hour","resetsAt":1797078000,
+  "unifiedWindows":{
+    "five_hour":{"utilization":0.05,"resetsAt":1797078000,"status":"allowed"},
+    "seven_day":{"utilization":0.4,"resetsAt":1797177600,"status":"allowed"}}}}
+```
+
+- `utilization` 0.0–1.0 arası (0.05 = %5 kullanıldı), `resetsAt` Unix saniye.
+- `status`: `allowed` / `allowed_warning` / `rejected`.
+- Agent SDK'da aynı veri `RateLimitEvent` olarak geliyor.
+- Uyarı: Bir GitHub issue'su (#50518) `status: allowed` iken `utilization`
+  alanının bazen gelmediğini bildiriyor. Bu sürümde geldi, ama kod alanın
+  eksik olabileceğini hesaba katmalı.
+
+**Yedek yollar:**
+- Etkileşimli oturumda statusline script'i stdin'den `rate_limits.five_hour` /
+  `rate_limits.seven_day` (`used_percentage` 0–100, `resets_at`) alıyor.
+  Script bunu bir dosyaya yazarsa orkestratör okuyabilir. Sadece TUI'da çalışır.
+- Topluluk araçlarının kullandığı `api.anthropic.com/api/oauth/usage` uç noktası
+  belgelenmemiş ve kullanıcının OAuth token'ını gerektiriyor. **Kullanmıyoruz.**
+
+### Codex CLI
+
+**Ana yol: `codex app-server` (JSON-RPC, stdio) → `account/rateLimits/read`.**
+Kota harcamadan anlık değeri döndürüyor (gerçek çıktı, kısaltılmış):
+
+```json
+{"ordinaryUsageAllowed":false,"rateLimits":{
+  "primary":  {"usedPercent":100,"windowDurationMins":300,  "resetsAt":1797076874},
+  "secondary":{"usedPercent":16, "windowDurationMins":10080,"resetsAt":1797663674},
+  "planType":"plus","rateLimitReachedType":"rate_limit_reached"}}
+```
+
+- `primary` = 5 saatlik pencere, `secondary` = haftalık pencere;
+  `usedPercent` 0–100, tam sayı çözünürlükte.
+- Çağrıdan önce `initialize` + `initialized` el sıkışması gerekiyor.
+
+**Yedek yol:** `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` dosyalarındaki
+`token_count` olayları `payload.rate_limits.primary/secondary.used_percent`
+taşıyor. Ama değer bazen `null` geliyor (ör. limit dolunca), o yüzden yalnızca yedek.
+
+**`codex exec --json` stdout'u kota bilgisi vermiyor**; limit dolunca sadece
+`{"type":"error","message":"You’ve hit your usage limit ... try again at 12:01 PM."}`
+ve `turn.failed` geliyor. Orkestratör bu hatayı da "kota bitti" sinyali saymalı.
+
+**Güncelleme:** `claude -p /usage --output-format json` da headless çalışıyor ve
+**model çağırmıyor** (maliyet 0). Metin çıktısı ("Current session: 7% used ·
+resets Dec 12 at 12:20pm (Europe/London)") ayrıştırılıyor. Ana yol bu oldu;
+stream-json'daki haiku çağrısı sadece `--allow-spend` ile yedek.
+
+### Tasarıma etkisi
+
+- Orkestratör tek bir arayüz tanımlar: `quota(provider) → {five_hour %, weekly %, resets_at}`.
+  - Claude: lead'i çalıştıran süreç zaten stream-json okuyor; son `rate_limit_event`
+    olayını önbellekte tutar.
+  - Codex: belirli aralıklarla `account/rateLimits/read` sorgular. Daha iyisi,
+    Codex agent'larını doğrudan app-server üzerinden çalıştırmak; o zaman kota da
+    aynı bağlantıdan okunur.
+- Eşik kontrolü **her iki pencereye** uygulanır: haftalık %98 doluysa 5 saatlik
+  pencere boş olsa bile devir gerekir.
+- Kota bir istek bitmeden azalabildiği için "toparla" eşiği biraz erken
+  konmalı (öneri: varsayılan %90 kullanım).
+- Ölçüm alanları farklı: Claude 0–1 kesir, Codex 0–100 tam sayı. Normalize et.
+
+## Açık sorular / riskler
+
+- **Hizmet şartları:** Abonelikleri yalnızca resmi CLI'lar üzerinden, kullanıcının
+  kendi girişiyle kullanmak. Proxy / token taşıma yok.
+- **Orkestratör nerede çalışır?** Ayrı bir süreç (CLI/daemon) mı, yoksa bir MCP
+  sunucusu olarak lead agent'ın içinden mi?
+- **Ortak çalışma alanı:** Paralel agent'lar için git worktree kullanmak.
+- **Maliyet ölçümü:** Hangi seviye ne kadar kota harcadı, raporlanmalı.
+
+## Benzer projeler (araştırma, 2026-12)
+
+İncelenmeye değer: omnitrix, agent-fleet, orchestrator-mcp, subagents-mcp,
+skill-codex, ComposioHQ agent-orchestrator. Kota-tetiklemeli otomatik devir,
+bunlarda gördüğümüz kadarıyla yok; ayırt edici özellik olabilir.

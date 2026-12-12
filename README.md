@@ -1,0 +1,51 @@
+# agent-hopper
+
+Mevcut AI aboneliklerini (Claude, ChatGPT/Codex, …) API key olmadan birlikte
+kullanan çoklu-agent orkestratörü:
+
+- Resepsiyonist agent işi doğru seviyeye yönlendirir.
+- Lead / orta / basit seviyeler; her biri için sağlayıcı, model ve effort seçilir.
+- Her seviyede isteğe bağlı aktör–kritik çapraz kontrolü.
+- Kota azalınca iş, bağlamıyla birlikte başka sağlayıcıya devredilir.
+- Sağlayıcılar plugin: yeni bir servis, agent-hopper'a dokunmadan eklenir.
+
+Durum: erken aşama. Şu an çalışan: sağlayıcı plugin sistemi ve `quota` komutu.
+
+## Kurulum
+
+```bash
+uv tool install -e .     # ya da: pipx install -e .
+```
+
+Kurmadan denemek için: `PYTHONPATH=src python3 -m agent_hopper ...`
+
+## Kullanım
+
+```bash
+agent-hopper providers          # yüklü plugin'ler
+agent-hopper quota              # kurulu tüm sağlayıcıların kotası
+agent-hopper quota codex --json # makine tarafından okunur çıktı
+agent-hopper quota -v           # değerlerin nereden okunduğu
+```
+
+```
+PROVIDER  WINDOW      USED              RESETS
+claude    5h session  9%    #.........  12:20 (in 4h 01m)
+          weekly      41%   ####......  Dec 13 16:00 (in 1d 7h)
+codex     5h          100%  ##########  12:01 (in 3h 42m)         BLOCKED
+          weekly      16%   ##........  Dec 19 07:01 (in 6d 22h)
+```
+
+Kota okuma ücretsizdir (model çağrılmaz). `--allow-spend`, ücretsiz yöntem
+çalışmazsa küçük bir model çağrısına izin verir.
+
+## Testler
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests
+```
+
+## Belgeler
+
+- [docs/DESIGN.md](docs/DESIGN.md): tasarım ve araştırma notları
+- [docs/PLUGINS.md](docs/PLUGINS.md): yeni sağlayıcı eklemek
