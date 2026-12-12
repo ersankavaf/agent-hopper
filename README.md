@@ -91,6 +91,16 @@ codex     5h          100%  ##########  12:01 (in 3h 42m)         BLOCKED
 Kota okuma ücretsizdir (model çağrılmaz). `--allow-spend`, ücretsiz yöntem
 çalışmazsa küçük bir model çağrısına izin verir.
 
+## Görünüm
+
+Terminalde renkli yazı, ikon ve tablo kullanılır; çıktı bir dosyaya ya da pipe'a gidiyorsa renk kapanır.
+
+- `NO_COLOR=1`: renkleri kapatır.
+- `FORCE_COLOR=1`: pipe'ta da renk kullanır.
+- `AGENT_HOPPER_ASCII=1`: emoji yerine düz ASCII işaretler kullanır (emoji göstermeyen terminaller için).
+
+Resepsiyonist Claude Code ya da Codex içinde açıldığında o CLI'ın kendi arayüzü kullanılır. Resepsiyoniste cevaplarını Markdown ve birkaç emoji ile düzenli yazması söylenir.
+
 ## Testler
 
 ```bash

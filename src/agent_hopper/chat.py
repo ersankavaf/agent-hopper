@@ -133,16 +133,29 @@ class Chat:
             self._printed_message = True
         display.event(event, self.out, self.err)
 
+    def _help(self) -> str:
+        lines = HELP.split("\n")
+        out = [display.style(lines[0], display.BOLD, self.out)]
+        for line in lines[1:]:
+            if line.startswith("  /"):
+                cmd, _, rest = line[2:].partition(" ")
+                arg, _, desc = rest.strip().partition("  ")
+                left = display.style(cmd, display.BOLD, display.CYAN, self.out) + \
+                    (" " + display.style(arg, display.CYAN, self.out) if arg and arg.startswith("<") else "")
+                desc = desc.strip() if arg.startswith("<") else rest.strip()
+                out.append("  " + display.pad(left, 17) + display.style(desc, display.GRAY, self.out))
+            else:
+                out.append(display.style(line, display.GRAY, self.out))
+        return "\n".join(out)
+
     def _say(self, text: str) -> None:
         print(text, file=self.out, flush=True)
 
     # ------------------------------------------------------------------ loop
 
     def banner(self) -> None:
-        self._say(display.style("agent-hopper", display.BOLD, self.out)
-                  + display.style(f"  ·  {self.cfg.path}  ·  /help for commands", display.DIM, self.out))
-        for name, role in self.cfg.roles.items():
-            self._say(display.style(f"  {name:<13} {role.primary.describe()}", display.DIM, self.out))
+        display.team_banner(self.cfg, self.out, subtitle="chat",
+                            footer=f"{self.cfg.path}  ·  /help for commands")
         if "receptionist" not in self.cfg.roles:
             self._notice("no receptionist in the config: every message goes to lead")
 
@@ -164,8 +177,11 @@ class Chat:
                 self._notice("stopped")
 
     def _prompt(self) -> str:
-        tag = self.state.forced_role or ""
-        return display.style(f"{tag}› " if tag else "› ", display.BOLD, self.out)
+        role = self.state.forced_role
+        arrow = display.style("❯ " if display._fancy(self.out) else "> ", display.BOLD, display.MAGENTA, self.out)
+        # readline needs \001..\002 around color codes to measure the prompt correctly
+        prompt = (display.role_tag(role, self.out) + " " if role else "") + arrow
+        return display._ANSI.sub(lambda m: f"\001{m.group(0)}\002", prompt) if display._color(self.out) else prompt
 
     # --------------------------------------------------------------- handling
 
@@ -181,7 +197,7 @@ class Chat:
             return True
         decision = self._ask_receptionist(line)
         if decision.action == "reply":
-            self._say(decision.text)
+            self._say(display.markdown(decision.text, self.out))
             self._remember(f"user: {line}\nreceptionist: {decision.text}")
         else:
             self._notice(f"receptionist → {decision.role}" + (f" ({decision.reason})" if decision.reason else ""))
@@ -194,15 +210,18 @@ class Chat:
         if cmd in ("/exit", "/quit"):
             return False
         if cmd == "/help":
-            self._say(HELP)
+            self._say(self._help())
         elif cmd == "/team":
+            gray = lambda text: display.style(text, display.GRAY, self.out)  # noqa: E731
             for name, role in self.cfg.roles.items():
                 access = config_mod.effective_access(role.access, self.state.access) if name in self.roles else "read-only"
-                self._say(f"{name:<13} {role.primary.describe()}  [{access}]")
+                self._say(display.pad(display.role_tag(name, self.out), 17) + display.agent_text(role.primary, self.out)
+                          + "  " + display.access_tag(access, self.out))
                 for fb in role.fallbacks:
-                    self._say(f"  fallback    {fb.describe()}")
+                    self._say(gray("   ↳ fallback  ") + display.agent_text(fb, self.out))
                 if role.critic:
-                    self._say(f"  critic      {role.critic.describe()}")
+                    self._say(gray(f"   {display.icon('critic', self.out)} critic   ")
+                              + display.agent_text(role.critic, self.out))
         elif cmd == "/quota":
             self._quota()
         elif cmd == "/role":
@@ -236,15 +255,22 @@ class Chat:
         providers = list(self.providers.values())
         with ThreadPoolExecutor(max_workers=max(1, len(providers))) as pool:
             reports = list(pool.map(lambda p: p.read_quota(), providers))
+        out = self.out
+        gray = lambda text: display.style(text, display.GRAY, out)  # noqa: E731
         for rep in reports:
+            name = display.pad(display.provider_name(rep.provider, out), 12)
             if not rep.ok:
-                self._say(f"{rep.provider:<12} ? ({rep.error})")
+                self._say(f"{name} {display.icon('warn', out)} " + gray(rep.error or "unknown"))
             elif not rep.windows:
-                self._say(f"{rep.provider:<12} {'BLOCKED' if rep.blocked else 'no limits reported'}"
-                          + (f": {rep.note}" if rep.note else ""))
+                state = display.style(f"{display.icon('stop', out)} BLOCKED", display.BOLD, display.RED, out) \
+                    if rep.blocked else gray("no limits reported")
+                self._say(f"{name} {state}" + (gray(f"  {rep.note}") if rep.note else ""))
             else:
-                windows = ", ".join(f"{w.label} {w.used:.0%} used" for w in rep.windows)
-                self._say(f"{rep.provider:<12} {windows}" + ("  BLOCKED" if rep.blocked else ""))
+                windows = "   ".join(f"{gray(w.label)} {display.bar(w.used, 8, out)} "
+                                     + display.style(f"{w.used:.0%}", display.usage_color(w.used), out)
+                                     for w in rep.windows)
+                self._say(f"{name} {windows}" + (display.style("  BLOCKED", display.BOLD, display.RED, out)
+                                                  if rep.blocked else ""))
 
     # ------------------------------------------------------------ receptionist
 
@@ -301,12 +327,12 @@ class Chat:
             self._remember(f"user: {user}\njob → {role_name}: stopped by the user\ntask: {task[:400]}")
             return
         if not self._printed_message and reviewed.final_text.strip():
-            self._say(reviewed.final_text.strip())  # some CLIs send the answer only in their result event
+            self._say(display.markdown(reviewed.final_text.strip(), self.out))  # some CLIs send it only at the end
         line = orchestrator.status_line(role, reviewed, opts)
-        print(display.style(f"· {line}", display.DIM, self.err), file=self.err, flush=True)
         chain = reviewed.chain
+        display.finish(line, chain.ok, chain.out_of_quota, self.err)
         if not chain.ok and chain.final and chain.final.error and not chain.out_of_quota:
-            print(display.style(f"! {chain.final.error}", display.RED, self.err), file=self.err, flush=True)
+            display.error(chain.final.error, self.err)
         session = orchestrator.last_session(role, reviewed)
         if session:
             self.state.role_sessions[role_name] = session
@@ -330,5 +356,5 @@ def run_chat(cfg: Config, opts: orchestrator.RunOptions) -> int:
         atexit.register(lambda: readline.write_history_file(history))
     except ImportError:
         pass
-    providers = orchestrator.load_providers(cfg, lambda w: display.notice(f"warning: {w}"))
+    providers = orchestrator.load_providers(cfg, display.warning)
     return Chat(cfg, providers, opts).loop()

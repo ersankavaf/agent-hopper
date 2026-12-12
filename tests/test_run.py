@@ -206,7 +206,8 @@ class CliRunTests(unittest.TestCase):
         code, out, err = self.run_cli("run", "--provider", "scripted", "list files")
         self.assertEqual(code, 0)
         self.assertIn("Repo contains docs and sdk.", out)
-        self.assertIn("→ shell bash -lc ls", err)
+        self.assertIn("shell bash -lc ls", err)
+        self.assertIn("done in", err)
 
     def test_json_output_and_quota_exit_code(self):
         ScriptedProvider.lines = CODEX_LIMIT

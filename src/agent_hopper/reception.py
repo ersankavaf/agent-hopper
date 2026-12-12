@@ -34,6 +34,7 @@ from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
 SERVER_NAME = "agent_hopper"
 TOOLS = ("dispatch", "quota")
 WORK_ROLES = ("lead", "mid", "simple")
+ROLE_ICONS = {"lead": "🧠", "mid": "👷", "simple": "⚡"}
 LOG_DIR = Path(".agent-hopper") / "logs"
 
 
@@ -67,6 +68,9 @@ def instructions(cfg: Config) -> str:
         "- Answer questions and small talk yourself, without dispatching. Use the `quota` tool when the "
         "user asks about limits.",
         "- After a job, tell the user briefly what was done, in the user's language. Mention problems.",
+        "- Make every reply easy to scan: Markdown with short **bold** labels, bullet lists, `code` for "
+        "file names and commands, a small table when you compare things, and a few fitting emoji "
+        "(✅ done, ⚠️ problem, 📁 files, 🧠 lead, 👷 mid, ⚡ simple, 📊 quota). Keep it tidy, not noisy.",
         "- One job at a time: wait for a dispatch to return before starting the next.",
     ]
     return "\n".join(lines)
@@ -143,10 +147,10 @@ class Reception:
                     log.write(f"[{spec.describe()}] {event.kind}: {event.text[:500]}\n")
                     log.flush()
                 if event.kind == TOOL_CALL:
-                    progress(f"{spec.provider}: {event.text[:150]}")
+                    progress(f"{ROLE_ICONS.get(role_name, '•')} {spec.provider}: {event.text[:150]}")
 
             if resume:
-                note(f"continuing {role_name}'s previous session")
+                note(f"🔁 continuing {role_name}'s previous session")
             role, reviewed = orchestrator.run_role(self.cfg, role_name, task, providers=self.providers,
                                                    opts=self.opts, on_event=on_event, on_notice=note,
                                                    resume=resume)
@@ -159,13 +163,14 @@ class Reception:
         else:
             self.role_sessions.pop(role_name, None)
         chain = reviewed.chain
-        parts = [f"{role_name} job {status}", f"log: {log_path}"]
+        mark = "✅" if chain.ok else ("🛑" if chain.out_of_quota else "❌")
+        parts = [f"{mark} {ROLE_ICONS.get(role_name, '')} {role_name} job {status}", f"📂 log: {log_path}"]
         if reviewed.handoffs:
-            parts.append("handover notes: " + ", ".join(str(p) for p in reviewed.handoffs))
+            parts.append("🔄 handover notes: " + ", ".join(str(p) for p in reviewed.handoffs))
         if reviewed.approved is False and reviewed.reviews:
-            parts.append("unresolved review issues:\n" + "\n".join(f"- {i}" for i in reviewed.reviews[-1].issues))
+            parts.append("⚠️ unresolved review issues:\n" + "\n".join(f"- {i}" for i in reviewed.reviews[-1].issues))
         if not chain.ok and chain.final and chain.final.error:
-            parts.append(f"error: {chain.final.error}")
+            parts.append(f"❌ error: {chain.final.error}")
         parts.append("")
         parts.append(reviewed.final_text or "(the agent gave no final message)")
         return chain.ok, "\n".join(parts)
@@ -174,19 +179,20 @@ class Reception:
         providers = list(self.providers.values())
         with ThreadPoolExecutor(max_workers=max(1, len(providers))) as pool:
             reports = list(pool.map(lambda p: p.read_quota(), providers))
-        lines = []
+        lines = ["| provider | window | used | resets (UTC) |", "|---|---|---|---|"]
         for rep in reports:
             if not rep.ok:
-                lines.append(f"{rep.provider}: unknown ({rep.error})")
+                lines.append(f"| {rep.provider} | - | ⚪ unknown | {rep.error} |")
             elif not rep.windows:
-                lines.append(f"{rep.provider}: " + ("BLOCKED" if rep.blocked else "no limits reported")
-                             + (f" - {rep.note}" if rep.note else ""))
+                state = "🛑 BLOCKED" if rep.blocked else "no limits reported"
+                lines.append(f"| {rep.provider} | - | {state} | {rep.note or ''} |")
             else:
-                windows = ", ".join(
-                    f"{w.label} {w.used:.0%} used" + (f" (resets {w.resets_at:%Y-%m-%d %H:%M} UTC)" if w.resets_at else "")
-                    for w in rep.windows)
-                lines.append(f"{rep.provider}: {windows}" + (" BLOCKED" if rep.blocked else ""))
-        return True, "\n".join(lines) or "no providers"
+                for i, w in enumerate(rep.windows):
+                    dot = "🟢" if w.used < 0.6 else ("🟡" if w.used < 0.85 else "🔴")
+                    blocked = " 🛑 BLOCKED" if rep.blocked and i == 0 else ""
+                    resets = f"{w.resets_at:%Y-%m-%d %H:%M}" if w.resets_at else "?"
+                    lines.append(f"| {rep.provider if i == 0 else ''} | {w.label} | {dot} {w.used:.0%}{blocked} | {resets} |")
+        return True, "\n".join(lines) if reports else "no providers"
 
     def serve(self, **kwargs) -> None:
         defs = tool_definitions(self.cfg)

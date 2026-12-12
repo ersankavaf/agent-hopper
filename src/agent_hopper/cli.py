@@ -52,29 +52,46 @@ def _format_reset(when: datetime | None, now: datetime) -> str:
     return f"{stamp} ({_human_delta(when, now)})"
 
 
-def _bar(used: float, width: int = 10) -> str:
-    filled = round(used * width)
-    return "#" * filled + "." * (width - filled)
+def _clip(text: str, limit: int = 48) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
 def _print_table(reports: list[QuotaReport]) -> None:
     now = datetime.now(timezone.utc)
-    rows = [("PROVIDER", "WINDOW", "USED", "", "RESETS", "")]
+    out = sys.stdout
+    rows = []
     for rep in reports:
+        name = display.provider_name(rep.provider, out)
         if not rep.ok:
-            rows.append((rep.provider, "-", "-", "", "-", f"ERROR: {rep.error}"))
+            rows.append([name, "-", "", "-", display.style(f"{display.icon('warn', out)} {_clip(rep.error or '')}",
+                                                           display.YELLOW, stream=out)])
             continue
         if not rep.windows:
-            rows.append((rep.provider, "-", "-", "", "-",
-                         ("BLOCKED" if rep.blocked else "no limits reported") + (f": {rep.note}" if rep.note else "")))
+            if rep.blocked:
+                note = display.style(f"{display.icon('stop', out)} BLOCKED", display.BOLD, display.RED, stream=out)
+            else:
+                note = display.style("no limits reported", display.GRAY, stream=out)
+            if rep.note:
+                note += display.style(f"  {_clip(rep.note)}", display.GRAY, stream=out)
+            rows.append([name, "-", "", "-", note])
             continue
         for i, w in enumerate(rep.windows):
-            note = "BLOCKED" if rep.blocked and i == 0 else ""
-            rows.append((rep.provider if i == 0 else "", w.label, f"{w.used * 100:.0f}%",
-                         _bar(w.used), _format_reset(w.resets_at, now), note))
-    widths = [max(len(r[c]) for r in rows) for c in range(len(rows[0]) - 1)]
-    for r in rows:
-        print("  ".join(cell.ljust(widths[c]) for c, cell in enumerate(r[:-1])) + ("  " + r[-1] if r[-1] else ""))
+            pct = display.style(f"{w.used * 100:>3.0f}%", display.BOLD, display.usage_color(w.used), stream=out)
+            note = ""
+            if rep.blocked and i == 0:
+                note = display.style(f"{display.icon('stop', out)} BLOCKED", display.BOLD, display.RED, stream=out)
+            elif w.used >= 0.95:
+                note = display.style(f"{display.icon('warn', out)} almost out", display.YELLOW, stream=out)
+            rows.append([name if i == 0 else "", w.label, f"{display.bar(w.used, stream=out)} {pct}",
+                         display.style(_format_reset(w.resets_at, now), display.GRAY, stream=out), note])
+    if all(not r[4] for r in rows):
+        rows = [r[:4] for r in rows]
+        headers = ["provider", "window", "used", "resets"]
+    else:
+        headers = ["provider", "window", "used", "resets", ""]
+    print(f"{display.icon('quota', out)} " + display.style("Quota", display.BOLD, stream=out))
+    print(display.table(headers, rows, out))
 
 
 def cmd_providers(args: argparse.Namespace) -> int:
@@ -83,9 +100,15 @@ def cmd_providers(args: argparse.Namespace) -> int:
         print(json.dumps([{"name": n, "display_name": c.display_name, "installed": c().is_installed(),
                            "module": c.__module__} for n, c in providers.items()], indent=2))
         return 0
+    out = sys.stdout
+    rows = []
     for name, cls in providers.items():
-        mark = "installed" if cls().is_installed() else "not installed"
-        print(f"{name:<10} {cls.display_name:<22} {mark}")
+        installed = cls().is_installed()
+        mark = display.icon("installed" if installed else "missing", out) + " " + \
+            display.style("installed" if installed else "not installed",
+                          display.GREEN if installed else display.GRAY, stream=out)
+        rows.append([display.provider_name(name, out), cls.display_name, mark])
+    print(display.table(["provider", "CLI", "status"], rows, out))
     return 0
 
 
@@ -93,7 +116,7 @@ def _load_config(args: argparse.Namespace) -> config_mod.Config | None:
     try:
         return config_mod.load(args.config)
     except config_mod.ConfigError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        display.error(str(exc))
         raise SystemExit(2)
 
 
@@ -107,7 +130,7 @@ def cmd_quota(args: argparse.Namespace) -> int:
     else:
         names = [n for n, c in available.items() if c().is_installed()]
     if not names:
-        print("no installed providers found (try: agent-hopper providers)", file=sys.stderr)
+        display.error("no installed providers found (try: agent-hopper providers)")
         return 1
 
     instances = []
@@ -115,7 +138,7 @@ def cmd_quota(args: argparse.Namespace) -> int:
         try:
             instances.append(registry.get(name)())
         except registry.ProviderLoadError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            display.error(str(exc))
             return 2
 
     with ThreadPoolExecutor(max_workers=len(instances)) as pool:
@@ -127,7 +150,7 @@ def cmd_quota(args: argparse.Namespace) -> int:
         _print_table(reports)
         if args.verbose:
             for r in reports:
-                print(f"  {r.provider}: source = {r.source}")
+                print(display.style(f"  {r.provider}: source = {r.source}", display.GRAY, stream=sys.stdout))
     return 0 if any(r.ok for r in reports) else 1
 
 
@@ -136,14 +159,17 @@ def _installed_providers() -> dict:
 
 
 def _print_issues(issues: list[config_mod.Issue]) -> None:
+    out = sys.stdout
     for issue in issues:
-        print(f"  {issue}")
+        is_error = issue.level == "error"
+        print(f"  {display.icon('fail' if is_error else 'warn', out)} "
+              + display.style(str(issue), display.RED if is_error else display.YELLOW, stream=out))
 
 
 def cmd_init(args: argparse.Namespace) -> int:
     target = Path(args.path) if args.path else (config_mod.USER_CONFIG if args.user else Path(config_mod.FILE_NAME))
     if target.exists() and not args.force:
-        print(f"error: {target} already exists (use --force to overwrite)", file=sys.stderr)
+        display.error(f"{target} already exists (use --force to overwrite)")
         return 2
     providers = _installed_providers()
     try:
@@ -155,34 +181,47 @@ def cmd_init(args: argparse.Namespace) -> int:
                 return answer if answer.strip() else default
             cfg = wizard.interactive(providers, ask, print)
     except config_mod.ConfigError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        display.error(str(exc))
         return 2
     except (EOFError, KeyboardInterrupt):
-        print("\naborted, nothing written", file=sys.stderr)
+        print(file=sys.stderr)
+        display.notice("aborted, nothing written")
         return 130
 
     issues = config_mod.validate(cfg, providers)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(config_mod.render(cfg), encoding="utf-8")
-    print(f"wrote {target}")
+    display.success(f"wrote {target}")
     _print_issues(issues)
     return 1 if any(i.level == "error" for i in issues) else 0
 
 
 def _summary(cfg: config_mod.Config) -> None:
-    print(f"config: {cfg.path}")
-    print(f"providers: {', '.join(cfg.enabled_providers) or 'none enabled'}")
+    out = sys.stdout
+    say = lambda text="": print(text, file=out)  # noqa: E731
+    gray = lambda text: display.style(text, display.GRAY, stream=out)  # noqa: E731
+    say(f"{display.icon('config', out)} " + display.style(str(cfg.path), display.BOLD, stream=out))
+    say(gray("   providers ") + (gray(" · ").join(display.provider_name(p, out) for p in cfg.enabled_providers)
+                                 or "none enabled"))
     h = cfg.handover
-    print(f"handover: wrap up at {h.wrap_up_remaining:.0%} left, switch at {h.switch_remaining:.0%} left "
-          f"({', '.join(h.windows)})")
+    say(gray("   handover  ") + f"wrap up at {h.wrap_up_remaining:.0%} left · switch at {h.switch_remaining:.0%}"
+        + gray(f"  ({', '.join(h.windows)})"))
+    say()
+    say(display.rule(f"{display.icon('team', out)} " + display.style("Team", display.BOLD, stream=out), out))
     for role in cfg.roles.values():
-        print(f"\n{role.name:<13} {role.primary.describe()}")
+        say()
+        say(display.pad(display.role_tag(role.name, out), 17) + display.agent_text(role.primary, out))
         for fb in role.fallbacks:
-            print(f"  fallback    {fb.describe()}")
+            say(gray("   ↳ fallback  ") + display.agent_text(fb, out))
         if role.critic:
-            print(f"  critic      {role.critic.describe()}  (max {role.critic_rounds} rounds)")
+            say(gray(f"   {display.icon('critic', out)} critic   ") + display.agent_text(role.critic, out)
+                + gray(f"  (max {role.critic_rounds} rounds)"))
         if role.name in config_mod.ROLES_WITH_ACCESS:
-            print(f"  access      {role.access or f'run default ({config_mod.DEFAULT_ACCESS} unless --access)'}")
+            if role.access:
+                say(gray("   access      ") + display.access_tag(role.access, out))
+            else:
+                say(gray("   access      ") + display.access_tag(config_mod.DEFAULT_ACCESS, out)
+                    + gray("  (run default, unless --access)"))
 
 
 def cmd_config(args: argparse.Namespace) -> int:
@@ -192,16 +231,22 @@ def cmd_config(args: argparse.Namespace) -> int:
         return 0 if found else 1
     cfg = _load_config(args)
     if cfg is None:
-        print("no config found; create one with: agent-hopper init", file=sys.stderr)
+        display.error("no config found; create one with: agent-hopper init")
         return 1
     if args.action == "show":
         _summary(cfg)
         return 0
     issues = config_mod.validate(cfg)
     if not issues:
-        print(f"{cfg.path}: ok")
+        display.success(f"{cfg.path}: ok")
         return 0
-    print(f"{cfg.path}:")
+    errors = sum(i.level == "error" for i in issues)
+    if errors:
+        print(f"{display.icon('fail', sys.stdout)} "
+              + display.style(f"{cfg.path}: {errors} error(s)", display.RED, stream=sys.stdout))
+    else:
+        print(f"{display.icon('ok', sys.stdout)} " + display.style(f"{cfg.path}: ok, with {len(issues)} warning(s)",
+                                                       display.GREEN, stream=sys.stdout))
     _print_issues(issues)
     return 1 if any(i.level == "error" for i in issues) else 0
 
@@ -236,15 +281,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         provider = registry.get(spec.provider)()
     except registry.ProviderLoadError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        display.error(str(exc))
         return 2
     if not provider.can_run:
-        print(f"error: provider '{provider.name}' cannot run agents yet", file=sys.stderr)
+        display.error(f"provider '{provider.name}' cannot run agents yet")
         return 2
     problems = [c for c in provider.check_agent(spec.model, spec.effort) if c.level == "error"]
     if problems:
         for c in problems:
-            print(f"error: {c.message}", file=sys.stderr)
+            display.error(c.message)
         return 2
 
     _, prompt = _read_prompt(args)
@@ -253,7 +298,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                                  resume=args.resume,
                                  system_prompt=args.system, timeout=args.timeout)
     if not args.json:
-        print(f"· {spec.describe()} access={request.access} in {request.workdir.resolve()}", file=sys.stderr)
+        print(f"{display.icon('start')} " + display.agent_text(spec, sys.stderr) + "  "
+              + display.access_tag(request.access, sys.stderr) + "  "
+              + display.style(str(request.workdir.resolve()), display.GRAY, stream=sys.stderr), file=sys.stderr)
     agent_run = provider.run(request)
     errors_shown: set[str] = set()
     try:
@@ -266,7 +313,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 display.event(event)
     except KeyboardInterrupt:
         agent_run.cancel()
-        print("\ncancelled", file=sys.stderr)
+        print(file=sys.stderr)
+        display.notice("cancelled")
         return 130
 
     result = agent_run.result
@@ -274,10 +322,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(json.dumps({"result": result.to_dict()}), flush=True)
     else:
         status = "done" if result.ok else ("QUOTA EXHAUSTED" if result.quota_exhausted else "failed")
-        extra = f", session {result.session_id}" if result.session_id else ""
-        print(f"· {status} in {result.duration_s:.0f}s{extra}", file=sys.stderr)
+        extra = f"; session {result.session_id}" if result.session_id else ""
+        display.finish(f"{status} in {result.duration_s:.0f}s{extra}", result.ok, result.quota_exhausted)
         if not result.ok and result.error and result.error not in errors_shown:
-            print(f"! {result.error}", file=sys.stderr)
+            display.error(result.error)
     if result.ok:
         return 0
     return EXIT_QUOTA if result.quota_exhausted else 1
@@ -297,7 +345,7 @@ def _checked_config(args: argparse.Namespace) -> config_mod.Config:
     errors = [i for i in config_mod.validate(cfg) if i.level == "error"]
     if errors:
         for issue in errors:
-            print(f"error: {issue}", file=sys.stderr)
+            display.error(str(issue))
         raise SystemExit(2)
     return cfg
 
@@ -320,7 +368,7 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
         else:
             display.event(event)
 
-    providers = orchestrator.load_providers(cfg, lambda w: print(f"warning: {w}", file=sys.stderr))
+    providers = orchestrator.load_providers(cfg, display.warning)
     role_name = args.role
     if role_name == "auto":
         if args.from_handoff:
@@ -337,7 +385,8 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
                                                on_event=on_event, on_notice=on_notice, prompt=prompt,
                                                resume=args.resume)
     except KeyboardInterrupt:
-        print("\ncancelled", file=sys.stderr)
+        print(file=sys.stderr)
+        display.notice("cancelled")
         return 130
     chain = reviewed.chain
 
@@ -353,9 +402,9 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
                           "stopped": a.stopped.reason if a.stopped else None,
                           "ok": a.result.ok if a.result else None} for a in chain.attempts]}}), flush=True)
     else:
-        print(f"· {orchestrator.status_line(role, reviewed, opts)}", file=sys.stderr)
+        display.finish(orchestrator.status_line(role, reviewed, opts), chain.ok, chain.out_of_quota)
         if not chain.ok and chain.final and chain.final.error and not chain.out_of_quota:
-            print(f"! {chain.final.error}", file=sys.stderr)
+            display.error(chain.final.error)
     if chain.ok:
         return 0
     return EXIT_QUOTA if chain.out_of_quota else 1
@@ -472,7 +521,7 @@ def cmd_reception(args: argparse.Namespace) -> int:
     try:
         provider = registry.get(rec.primary.provider)()
     except registry.ProviderLoadError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        display.error(str(exc))
         return 2
     server = reception.server_spec(cfg.path, workdir, getattr(args, "access", None))
     command = provider.interactive_command(instructions=reception.instructions(cfg), mcp_servers=[server],
@@ -482,8 +531,8 @@ def cmd_reception(args: argparse.Namespace) -> int:
         display.notice(f"{provider.display_name} {why}; using agent-hopper's own chat")
         return cmd_chat(args)
     if not getattr(args, "quiet", False):
-        display.notice(f"receptionist: {rec.primary.describe()} in {provider.display_name}; "
-                       f"team tools: dispatch, quota (job logs in .agent-hopper/logs/)")
+        display.team_banner(cfg, sys.stderr, subtitle=f"receptionist in {provider.display_name}",
+                            footer="job logs: .agent-hopper/logs/")
     os.chdir(workdir)
     os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})  # the CLI takes over the terminal
     return 0  # not reached
