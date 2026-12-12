@@ -57,7 +57,7 @@ def decide(report: QuotaReport | None, rules: HandoverRules) -> Decision:
     if report is None or not report.ok:
         return Decision(OK, reason="quota unknown")
     if report.blocked:
-        return Decision(SWITCH, 0.0, None, "provider reports the limit is reached")
+        return Decision(SWITCH, 0.0, None, report.note or "provider reports the limit is reached")
     watched = [w for w in report.windows if w.id in rules.windows] or report.windows
     if not watched:
         return Decision(OK, reason="no quota windows reported")

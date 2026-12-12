@@ -58,6 +58,7 @@ class QuotaReport:
     blocked: bool = False  # the provider is refusing work right now
     source: str = ""  # how the data was obtained, for debugging
     error: str | None = None  # set when the quota could not be read
+    note: str | None = None  # why the provider is blocked when no window explains it
     fetched_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     @property
@@ -83,6 +84,7 @@ class QuotaReport:
             "max_used": self.max_used,
             "source": self.source,
             "error": self.error,
+            "note": self.note,
             "fetched_at": self.fetched_at.isoformat(),
             "windows": [w.to_dict() for w in self.windows],
         }

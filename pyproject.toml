@@ -20,6 +20,7 @@ claude = "agent_hopper.providers.claude:ClaudeProvider"
 codex = "agent_hopper.providers.codex:CodexProvider"
 qwen = "agent_hopper.providers.qwen:QwenProvider"
 antigravity = "agent_hopper.providers.antigravity:AntigravityProvider"
+muse = "agent_hopper.providers.muse:MuseProvider"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_hopper"]

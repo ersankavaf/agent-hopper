@@ -222,6 +222,7 @@ Erişim seviyeleri (gerçek CLI'larla denendi):
 | `claude` | Claude Code | Claude Pro/Max | `/usage` + akış | var | |
 | `codex` | Codex CLI | ChatGPT Plus/Pro | app-server | var | model listesi canlı |
 | `antigravity` | Antigravity CLI (`agy`) | Google hesabı (`agy login`; ücretsiz, AI Pro/Ultra) | `agy usage --json` | var (model adında da) | Delege için geçici `.agents/mcp_config.json` |
+| `muse` | Meta Muse Code (`muse`) | Meta hesabı (`muse login`) + Muse Code planı, ya da `META_API_KEY` | `muse usage --json` | var | Ücretsiz katman yok; plansızken "BLOCKED" |
 | `qwen` | Qwen Code (`@qwen-code/qwen-code`) | Qwen hesabı (chat.qwen.ai Plus/Pro) ya da Alibaba Coding Plan, `qwen` içinde `/auth` | **yok** | yok | Bedava Qwen OAuth 2026-04-15'te kapandı |
 
 **Qwen Code** (0.29.10 ile kontrol edildi): stream-json çıktısı Claude Code'unkiyle
@@ -282,6 +283,30 @@ agent-hopper sadece resmi programı çalıştırıyor.
   Bunu sunucu engelliyor: bir alt işin içinden başlatılan delegate sunucusu
   (`AGENT_HOPPER_SUBTASK` ortam değişkeni) araç listelemez ve çağrıyı reddeder.
   Böylece sadece lead delege edebilir, iç içe delege zinciri oluşmaz.
+
+**Meta Muse Code** (muse 1.4.28 ile kontrol edildi): ücretsiz katmanı yok (planlar
+aylık 5 dolardan başlıyor). Plansızken `muse usage` `no_allowance` döndürüyor ve
+çalıştırmalar 402 ücret hatasıyla bitiyor; plugin bunu "BLOCKED" sayıyor, zincir
+Muse'u başlamadan atlıyor, bir çalıştırma sırasında gelirse de devrediyor.
+
+- Çıktı event-sourcing JSONL'i (`payload_type`: `run.output.delta`,
+  `task.lifecycle.*`, `run.terminal.completed/failed`, `run.usage`). Oturum id'si
+  `session` akışının id'si. Var olan bir `--session-id` oturumu devam ettiriyor.
+- Erişim: `read-only` → `--disable-write --disable-shell`, `workspace-write` →
+  `--disable-shell`, ikisinde de `--approval-mode never` (headless beklemesin);
+  `full` → `--yolo`. OS sandbox açık kalıyor.
+- MCP: `-c 'mcpServers.<ad>={...}'` ile çalıştırma başına; Muse bunları **sadece
+  `--trust-workspace` ile** yüklüyor. `env` değerlerini gizli bilgi saydığı için
+  sadece `${DEĞİŞKEN}` kabul ediyor: değer Muse sürecinin ortamına konuyor,
+  config ona referans veriyor. Gerçek `delegate` sunucusunun Muse içinde
+  başladığı doğrulandı.
+- Tuzak: `muse exec`, geçici klasörün (`TMPDIR`) kendisinde çalıştırılınca
+  başlamıyor; yardımcı çağrılar (`usage`, `--list-models`) ev klasöründen yapılıyor.
+- Modeller: `muse-wonder-1.0` (en güçlü → lead), `muse-spark-1.3` (orta),
+  `muse-ember-1.1` (en küçük, alt işler/yönlendirme → basit, resepsiyonist);
+  `-contributor` sürümleri eğitim için veri paylaşıyor ve daha ucuz.
+- **Doğrulanmadı:** gerçek bir modelle araç çağrısı olayları (ücretsiz `echo`
+  sağlayıcısı araç çağırmıyor); araç olayları şimdilik genel olarak ayrıştırılıyor.
 
 ## Kota okuma (araştırıldı ve doğrulandı, 2026-12-12)
 

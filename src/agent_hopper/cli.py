@@ -54,6 +54,10 @@ def _print_table(reports: list[QuotaReport]) -> None:
         if not rep.ok:
             rows.append((rep.provider, "-", "-", "", "-", f"ERROR: {rep.error}"))
             continue
+        if not rep.windows:
+            rows.append((rep.provider, "-", "-", "", "-",
+                         ("BLOCKED" if rep.blocked else "no limits reported") + (f": {rep.note}" if rep.note else "")))
+            continue
         for i, w in enumerate(rep.windows):
             note = "BLOCKED" if rep.blocked and i == 0 else ""
             rows.append((rep.provider if i == 0 else "", w.label, f"{w.used * 100:.0f}%",
