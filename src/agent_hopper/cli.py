@@ -1,4 +1,11 @@
-"""Command line: `agent-hopper providers`, `agent-hopper quota`."""
+"""agent-hopper: one team of AI agents across the subscriptions you already have.
+
+  agent-hopper                 chat with the receptionist (like Claude Code)
+  agent-hopper run "task"      one task, headless
+  agent-hopper init            create the team setup file
+  agent-hopper config check    validate it
+  agent-hopper quota           remaining quota per provider
+"""
 
 from __future__ import annotations
 
@@ -366,11 +373,18 @@ def cmd_mcp_delegate(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agent-hopper", description=__doc__)
+    parser = argparse.ArgumentParser(prog="agent-hopper", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version=f"agent-hopper {__version__}")
     parser.add_argument("--config", metavar="PATH", help="setup file (default: ./agent-hopper.toml, "
                                                            "then ~/.config/agent-hopper/config.toml)")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", metavar="{chat,run,init,config,quota,providers}")
+
+    ch = sub.add_parser("chat", help="talk to the receptionist interactively (the default with no command)")
+    ch.add_argument("--cwd", help="working directory for the agents (default: current)")
+    ch.add_argument("--access", choices=list(run_mod.ACCESS_LEVELS),
+                    help="access ceiling (default: each role's access, else workspace-write)")
+    ch.set_defaults(func=cmd_chat)
 
     i = sub.add_parser("init", help="create a setup file (interactive)")
     i.add_argument("--defaults", action="store_true", help="no questions: use recommended settings")
@@ -406,7 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="how often to check quota for providers that do not stream it (default: 60)")
     r.set_defaults(func=cmd_run)
 
-    m = sub.add_parser("mcp-delegate", help=argparse.SUPPRESS)  # started by the lead agent's CLI
+    m = sub.add_parser("mcp-delegate")  # started by the lead agent's CLI; hidden by the metavar above
     m.add_argument("--cwd", required=True)
     m.add_argument("--max-access", choices=list(run_mod.ACCESS_LEVELS))
     m.set_defaults(func=cmd_mcp_delegate)
@@ -429,8 +443,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def cmd_chat(args: argparse.Namespace) -> int:
+    from . import chat
+
+    cfg = _checked_config(args)
+    opts = orchestrator.RunOptions(workdir=Path(getattr(args, "cwd", None) or ".").resolve(),
+                                   access=getattr(args, "access", None))
+    return chat.run_chat(cfg, opts)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command is None:  # plain `agent-hopper`: the chat
+        return cmd_chat(args)
     return args.func(args)
 
 

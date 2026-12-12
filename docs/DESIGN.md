@@ -90,6 +90,26 @@ Kullanıcı ──▶ Resepsiyonist ──▶ Lead / Orta / Basit
 - Agent'lar arası iş ataması doğrudan yapılır; işi bölen agent, alt işin
   hangi seviyeye gideceğine kendisi karar verir.
 
+## Etkileşimli sohbet (`agent-hopper`) — uygulandı
+
+`chat.py`. Komut verilmeden çalıştırınca Claude Code benzeri bir sohbet açılır.
+
+- Her mesaj resepsiyoniste gider (salt okunur). Resepsiyonist JSON ile karar verir:
+  `{"action": "reply", "text": ...}` (kendisi cevap verir) ya da
+  `{"action": "route", "role": ..., "task": ..., "continue": bool}`. `task` kendi kendine
+  yeterli yazılır, çünkü agent sohbeti görmez. JSON yerine düz metin gelirse cevap sayılır.
+- Hafıza iki katmanlı: resepsiyonistin kendi oturumu her mesajda devam ettirilir, ve
+  prompt'a son işlerin/cevapların kısa bir kaydı eklenir (oturum devamı olmayan
+  sağlayıcılarda da çalışsın diye).
+- `continue: true` olduğunda o rolün son işini yapan primary agent'ın oturumu
+  devam ettirilir (örn. "bir de 720p yap").
+- İşler `run` ile aynı yolu kullanır (`orchestrator.run_role`): delege, rol başına erişim,
+  devir, kritik. Agent'ın son cevabı ayrı bir mesaj olarak gelmezse sonuçtan yazdırılır.
+- Komutlar: `/team`, `/quota`, `/role`, `/access` (sohbet için üst sınır), `/clear`, `/help`,
+  `/exit`. Ctrl+C çalışan işi durdurur, sohbeti değil. Girdi geçmişi
+  `~/.config/agent-hopper/history`'de.
+- Resepsiyonist yoksa her mesaj, son etkinlik kaydıyla birlikte lead'e gider.
+
 ## Yönlendirme ve iş bölme — uygulandı
 
 **Resepsiyonist** (`router.py`): `run --role auto` (varsayılan) isteği önce

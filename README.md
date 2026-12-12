@@ -35,6 +35,29 @@ Claude basit işler (ffmpeg vb.; ffmpeg shell komutu olduğu için sadece bu rol
 
 ## Kullanım
 
+En kolayı, Claude Code gibi sohbet etmek: proje klasöründe sadece `agent-hopper` yaz.
+
+```
+$ agent-hopper
+agent-hopper  ·  ./agent-hopper.toml  ·  /help for commands
+› Merhaba, ekipte kimler var?
+Merhaba! Ben resepsiyonistim; isteklerini doğru ekip üyesine yönlendiriyorum ...
+› intro.mp4'ün ilk 10 saniyesini kes
+» receptionist → simple (Simple mechanical command to trim a video file.)
+→ run_command ffmpeg -y -i intro.mp4 -t 10 -c copy intro_short.mp4
+...
+› bir de 720p yap
+» receptionist → simple (Follow-up on the file simple just created.)
+» continuing simple's previous session
+```
+
+- Resepsiyonist konuşmayı hatırlar; basit sorulara kendisi cevap verir, iş gerekiyorsa
+  görevi eksiksiz yazıp doğru role verir. Takip mesajları aynı agent'ın oturumunu sürdürür.
+- Komutlar: `/team`, `/quota`, `/role lead|mid|simple|auto`, `/access <seviye>`, `/clear`,
+  `/help`, `/exit` (ya da Ctrl+D). Ctrl+C sadece çalışan işi durdurur.
+
+Tek seferlik ve script'ler için:
+
 ```bash
 agent-hopper init               # kurulum sihirbazı: sağlayıcılar, roller, kritikler, eşikler
 agent-hopper init --defaults    # soru sormadan önerilen ayarlarla
