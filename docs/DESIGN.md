@@ -237,6 +237,16 @@ plugin model listesini oradan okuyor ve tanımsız bir modeli hata olarak raporl
 Qwen Code OpenRouter gibi OpenAI uyumlu sağlayıcılarla da giriş yapabiliyor; o
 durumda "Qwen" plugin'i aslında o sağlayıcının modellerini çalıştırır.
 
+Qwen ertelenmiş araçları (MCP araçları dahil) `tool_call {name, arguments}` adlı
+bir köprü araçla çağırıyor; plugin bunu açıp gerçek aracı gösteriyor ve köprüden
+geçen dosya yazmalarını da devir notuna kaydediyor.
+
+Gerçek denemeler (2026-12-12, qwen 0.29.10, OpenRouter üzerinden ücretsiz
+`nvidia/nemotron-3-ultra-550b-a55b:free`): dosya yazma, `read-only`'de yazma
+aracının hiç verilmemesi, `workspace-write`'ta shell aracının olmaması, ve Qwen'in
+lead olarak `delegate` aracıyla bir alt işi Claude Haiku'ya verip sonucu kontrol
+etmesi. Qwen4-Max'in kendisi denenmedi (ücretli).
+
 ## Kota okuma (araştırıldı ve doğrulandı, 2026-12-12)
 
 İki CLI'da da kalan kota **resmi CLI'ın kendi çıktısından**, API key olmadan

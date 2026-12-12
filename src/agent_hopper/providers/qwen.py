@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from ..quota import QuotaReport
-from ..run import MESSAGE, AgentEvent, JsonlAgentRun, RunRequest, RunState
+from ..run import MESSAGE, TOOL_CALL, AgentEvent, JsonlAgentRun, RunRequest, RunState
 from . import claude
 from .base import AgentCheck, ModelInfo, Provider, Recommendation
 
@@ -119,10 +119,25 @@ def parse_stream_line(event: dict[str, Any], state: RunState) -> list[AgentEvent
     out = claude.parse_stream_line(event, state)
     # Qwen also prints API errors as an assistant message; the result event reports them.
     out = [e for e in out if not (e.kind == MESSAGE and e.text.lstrip().startswith("[API Error"))]
+    out = [_unwrap_bridge(e) for e in out]
     res = state.result
     if res.error and not res.quota_exhausted and any(h in res.error.lower() for h in _LIMIT_HINTS):
         res.quota_exhausted = True
     return out
+
+
+def _unwrap_bridge(event: AgentEvent) -> AgentEvent:
+    """Qwen calls deferred tools (MCP tools among them) through a bridge tool,
+    `tool_call {name, arguments}`. Show and track the real tool instead."""
+    if event.kind != TOOL_CALL or event.data.get("name") != "tool_call":
+        return event
+    inp = event.data.get("input") or {}
+    inner, args = inp.get("name"), inp.get("arguments")
+    if not isinstance(inner, str) or not inner:
+        return event
+    args = args if isinstance(args, dict) else {}
+    return AgentEvent(TOOL_CALL, claude._describe_tool(inner, args),
+                      {**event.data, "name": inner, "input": args, "via": "tool_call"}, raw=event.raw)
 
 
 class QwenProvider(Provider):

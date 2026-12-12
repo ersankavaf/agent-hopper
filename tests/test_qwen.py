@@ -52,6 +52,19 @@ class ParseTests(unittest.TestCase):
         self.assertFalse(res.quota_exhausted)  # not signed in is not a quota problem
         self.assertEqual(events[-1].kind, ERROR)
 
+    def test_bridge_calls_show_the_real_tool(self):
+        events, _ = parse([{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t9",
+            "name": "tool_call", "input": {"name": "mcp__agent_hopper__delegate",
+                                           "arguments": {"role": "simple", "task": "make b.txt"}}}]}}])
+        self.assertEqual(events[0].kind, TOOL_CALL)
+        self.assertEqual(events[0].data["name"], "mcp__agent_hopper__delegate")
+        self.assertEqual(events[0].data["input"]["role"], "simple")
+        events, _ = parse([{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t8",
+            "name": "tool_call", "input": {"name": "write_file", "arguments": {"file_path": "/w/b.txt"}}}]}}])
+        activity = Activity()
+        activity.add(events[0])
+        self.assertEqual(activity.files, ["/w/b.txt"])  # writes through the bridge are tracked too
+
     def test_api_error_is_reported_once(self):
         err = "[API Error: 404 This model is unavailable for free.]"
         events, res = parse([{"type": "assistant", "message": {"content": [{"type": "text", "text": err}]}},
