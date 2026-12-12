@@ -47,6 +47,14 @@ class AgentCheck:
 
 
 @dataclass(frozen=True)
+class InteractiveCommand:
+    """How to start the provider's own interactive CLI (its terminal UI)."""
+
+    argv: list[str]
+    env: dict[str, str]
+
+
+@dataclass(frozen=True)
 class Recommendation:
     model: str | None
     effort: str | None
@@ -99,6 +107,14 @@ class Provider(ABC):
     @property
     def can_run(self) -> bool:
         return type(self).run is not Provider.run
+
+    def interactive_command(self, *, instructions: str, mcp_servers: list, model: str | None = None,
+                            effort: str | None = None) -> InteractiveCommand | None:
+        """The command that opens this provider's interactive CLI with extra
+        `instructions` (appended to its system prompt) and `mcp_servers`, for
+        the receptionist. None when the CLI cannot take both; agent-hopper then
+        uses its own chat instead."""
+        return None
 
     def list_models(self) -> list[ModelInfo] | None:
         """Models the user can pick, best first. None when unknown; then any

@@ -144,6 +144,13 @@ class ClaudeProvider(Provider):
         return JsonlAgentRun(self.name, build_run_command(request), parse_stream_line,
                              cwd=request.workdir, timeout=request.timeout, env=run_env(request))
 
+    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None):
+        from .base import InteractiveCommand
+        timeout = max((s.tool_timeout_s for s in mcp_servers), default=0)
+        return InteractiveCommand(
+            interactive_argv(instructions=instructions, mcp_servers=mcp_servers, model=model, effort=effort),
+            {"MCP_TOOL_TIMEOUT": str(timeout * 1000)} if timeout else {})
+
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():
             return QuotaReport(self.name, error="claude CLI not found on PATH")
@@ -218,13 +225,30 @@ def build_run_command(req: RunRequest) -> list[str]:
         args += ["--append-system-prompt", req.system_prompt]
     access = list(_ACCESS_FLAGS[req.access])
     if req.mcp_servers:
-        servers = {s.name: {"command": s.command, "args": list(s.args), "env": dict(s.env)}
-                   for s in req.mcp_servers}
-        args += ["--mcp-config", json.dumps({"mcpServers": servers})]
+        args += ["--mcp-config", mcp_config_json(req.mcp_servers)]
         if "--allowedTools" in access:  # dontAsk would deny the MCP tools otherwise
             i = access.index("--allowedTools") + 1
             access[i] += "".join(f" mcp__{s.name}__{t}" for s in req.mcp_servers for t in s.tools)
     return args + access
+
+
+def mcp_config_json(servers) -> str:
+    return json.dumps({"mcpServers": {s.name: {"command": s.command, "args": list(s.args), "env": dict(s.env)}
+                                      for s in servers}})
+
+
+def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None) -> list[str]:
+    args = ["claude"]
+    if model:
+        args += ["--model", model]
+    if effort:
+        args += ["--effort", effort]
+    args += ["--append-system-prompt", instructions]
+    if mcp_servers:
+        args += ["--mcp-config", mcp_config_json(mcp_servers),
+                 "--allowedTools", " ".join(f"mcp__{s.name}__{t}" for s in mcp_servers for t in s.tools)]
+    # The receptionist talks and dispatches; it does not change the project itself.
+    return args + ["--disallowedTools", "Edit Write NotebookEdit Bash"]
 
 
 def run_env(req: RunRequest) -> dict[str, str] | None:

@@ -87,6 +87,25 @@ def configured_models(settings: dict[str, Any]) -> tuple[list[ModelInfo], str | 
     return ordered, default
 
 
+def mcp_config_json(servers) -> str:
+    return json.dumps({"mcpServers": {s.name: {"command": s.command, "args": list(s.args), "env": dict(s.env),
+                                               "timeout": s.tool_timeout_s * 1000, "trust": True}
+                                      for s in servers}})
+
+
+def interactive_argv(*, instructions: str, mcp_servers, model: str | None) -> list[str]:
+    args = ["qwen", "--append-system-prompt", instructions]
+    if model:
+        args += ["--model", model]
+    if mcp_servers:
+        args += ["--mcp-config", mcp_config_json(mcp_servers)]
+    args += ["--approval-mode", "default"]
+    for s in mcp_servers:
+        for t in s.tools:
+            args += ["--allowed-tools", f"mcp__{s.name}__{t}"]
+    return args
+
+
 def build_run_command(req: RunRequest) -> list[str]:
     prompt = (" " + req.prompt) if req.prompt.startswith("-") else req.prompt
     # The prompt goes first: --allowed-tools takes a list and would swallow it.
@@ -100,10 +119,7 @@ def build_run_command(req: RunRequest) -> list[str]:
     mode, allowed = _ACCESS[req.access]
     allowed = list(allowed)
     if req.mcp_servers:
-        servers = {s.name: {"command": s.command, "args": list(s.args), "env": dict(s.env),
-                            "timeout": s.tool_timeout_s * 1000, "trust": True}
-                   for s in req.mcp_servers}
-        args += ["--mcp-config", json.dumps({"mcpServers": servers})]
+        args += ["--mcp-config", mcp_config_json(req.mcp_servers)]
         allowed += [f"mcp__{s.name}__{t}" for s in req.mcp_servers for t in s.tools]
     args += ["--approval-mode", mode]
     for tool in allowed:
@@ -192,3 +208,8 @@ class QwenProvider(Provider):
     def run(self, request: RunRequest) -> JsonlAgentRun:
         return JsonlAgentRun(self.name, build_run_command(request), parse_stream_line,
                              cwd=request.workdir, timeout=request.timeout)
+
+    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None):
+        from .base import InteractiveCommand
+        return InteractiveCommand(interactive_argv(instructions=instructions, mcp_servers=mcp_servers,
+                                                   model=model), {})

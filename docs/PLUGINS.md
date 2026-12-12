@@ -135,6 +135,14 @@ bildirir, başka her şey çalışır.
 - Parser CLI'ın kendi "bitti" olayını görünce `state.finished = True` yapmalı;
   yoksa süreç çıkış koduna göre hata sayılır.
 
+## Resepsiyonist arayüzü: `interactive_command(...)`
+
+`agent-hopper` (komutsuz) resepsiyonistin kendi CLI'ını açar. Bunun için plugin, CLI'ı
+etkileşimli modda, verilen `instructions` sistem prompt'una eklenmiş ve `mcp_servers`
+yüklenmiş olarak başlatan komutu (`InteractiveCommand(argv, env)`) döndürür. CLI ikisini
+birden alamıyorsa `None` döner (varsayılan) ve agent-hopper kendi sohbetini açar.
+Resepsiyonist dosya değiştirmemeli: CLI'ın izin/sandbox ayarlarıyla kısıtla.
+
 ## Yol haritası: sözleşmeye eklenecekler
 
 | Metot | Ne için |

@@ -99,14 +99,9 @@ def _toml_str(text: str) -> str:
     return json.dumps(text)  # a JSON string is a valid TOML basic string
 
 
-def build_run_command(req: RunRequest) -> list[str]:
-    args = ["codex", "exec", "--json", "--skip-git-repo-check", "--cd", str(req.workdir),
-            "--sandbox", _SANDBOX[req.access]]
-    if req.model:
-        args += ["--model", req.model]
-    if req.effort:
-        args += ["-c", f'model_reasoning_effort="{req.effort}"']
-    for server in req.mcp_servers:
+def mcp_flags(servers) -> list[str]:
+    args: list[str] = []
+    for server in servers:
         key = f"mcp_servers.{server.name}"
         args += ["-c", f"{key}.command={_toml_str(server.command)}",
                  "-c", f"{key}.args=[{', '.join(_toml_str(a) for a in server.args)}]",
@@ -115,6 +110,28 @@ def build_run_command(req: RunRequest) -> list[str]:
         if server.env:
             pairs = ", ".join(f"{k} = {_toml_str(v)}" for k, v in server.env)
             args += ["-c", f"{key}.env={{ {pairs} }}"]
+    return args
+
+
+def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None) -> list[str]:
+    args = ["codex"]
+    if model:
+        args += ["--model", model]
+    if effort:
+        args += ["-c", f'model_reasoning_effort="{effort}"']
+    args += ["-c", f"developer_instructions={_toml_str(instructions)}", *mcp_flags(mcp_servers)]
+    # The receptionist talks and dispatches; its sandbox keeps it from changing the project.
+    return args + ["--sandbox", "read-only"]
+
+
+def build_run_command(req: RunRequest) -> list[str]:
+    args = ["codex", "exec", "--json", "--skip-git-repo-check", "--cd", str(req.workdir),
+            "--sandbox", _SANDBOX[req.access]]
+    if req.model:
+        args += ["--model", req.model]
+    if req.effort:
+        args += ["-c", f'model_reasoning_effort="{req.effort}"']
+    args += mcp_flags(req.mcp_servers)
     prompt = req.prompt
     if req.system_prompt:  # codex exec has no system-prompt flag
         prompt = f"<instructions>\n{req.system_prompt}\n</instructions>\n\n{prompt}"
@@ -235,6 +252,11 @@ class CodexProvider(Provider):
     def run(self, request: RunRequest) -> JsonlAgentRun:
         return JsonlAgentRun(self.name, build_run_command(request), parse_exec_line,
                              cwd=request.workdir, timeout=request.timeout)
+
+    def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None):
+        from .base import InteractiveCommand
+        return InteractiveCommand(interactive_argv(instructions=instructions, mcp_servers=mcp_servers,
+                                                   model=model, effort=effort), {})
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():

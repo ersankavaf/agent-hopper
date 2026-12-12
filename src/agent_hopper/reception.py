@@ -1,0 +1,194 @@
+"""The receptionist inside its own CLI.
+
+`agent-hopper` with no command starts the receptionist's provider CLI (Claude
+Code, Codex, Qwen Code, ...) in its normal interactive mode, so that CLI draws
+the terminal UI. agent-hopper adds two things:
+
+- instructions: you are the receptionist, you do not do the work yourself;
+- an MCP server (this module) with the team as tools:
+    dispatch(role, task, continue)  run a job on lead, mid or simple
+    quota()                         remaining quota of every provider
+
+A dispatched job runs exactly like `agent-hopper run` (delegation, per-role
+access, handover, review). Progress is sent as MCP progress notifications and
+written to <workdir>/.agent-hopper/logs/. The server lives as long as the
+CLI session, so `continue: true` resumes the session of the agent that did
+that role's last job.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from . import config as config_mod
+from . import mcpserver, orchestrator
+from .config import Config
+from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
+
+SERVER_NAME = "agent_hopper"
+TOOLS = ("dispatch", "quota")
+WORK_ROLES = ("lead", "mid", "simple")
+LOG_DIR = Path(".agent-hopper") / "logs"
+
+
+def work_roles(cfg: Config) -> list[str]:
+    return [r for r in WORK_ROLES if r in cfg.roles]
+
+
+def instructions(cfg: Config) -> str:
+    lines = [
+        "You are the receptionist of a team of AI agents run by agent-hopper. You talk with the user; "
+        "the team does the work. Do not edit files or run commands yourself, even if you could.",
+        "",
+        f"To get work done, call the `dispatch` tool (it may appear as mcp__{SERVER_NAME}__dispatch) "
+        "with a role and a task:",
+    ]
+    for r in work_roles(cfg):
+        rc = cfg.roles[r]
+        access = config_mod.effective_access(rc.access, None)
+        can = {"read-only": "reads only", "workspace-write": "edits files, no shell",
+               "full": "edits files and runs shell commands such as ffmpeg"}[access]
+        lines.append(f"- {r}: {config_mod.ROLES[r]} ({rc.primary.describe()}; {can})")
+    lines += [
+        "",
+        "Rules:",
+        "- Pick the cheapest role that can clearly do the job; when unsure, use lead. Work that needs a "
+        "shell command must go to a role that can run commands.",
+        "- The agent does not see this conversation. Write the task as complete, self-contained "
+        "instructions: goal, exact files, every detail and decision from the chat that it needs.",
+        "- Set continue to true only for a follow-up to that same role's previous job (a fix, a change "
+        "to what it just made); its own session then continues.",
+        "- Answer questions and small talk yourself, without dispatching. Use the `quota` tool when the "
+        "user asks about limits.",
+        "- After a job, tell the user briefly what was done, in the user's language. Mention problems.",
+        "- One job at a time: wait for a dispatch to return before starting the next.",
+    ]
+    return "\n".join(lines)
+
+
+def server_spec(config_path: Path, workdir: Path, max_access: str | None = None) -> McpServer:
+    package_root = str(Path(__file__).resolve().parent.parent)  # works without installing
+    pythonpath = os.pathsep.join(p for p in (package_root, os.environ.get("PYTHONPATH")) if p)
+    return McpServer(
+        name=SERVER_NAME,
+        command=sys.executable,
+        args=("-m", "agent_hopper", "--config", str(Path(config_path).resolve()), "mcp-receptionist",
+              "--cwd", str(Path(workdir).resolve()), *(("--max-access", max_access) if max_access else ())),
+        env=(("PYTHONPATH", pythonpath),),
+        tools=TOOLS,
+        tool_timeout_s=6 * 3600,  # a lead job with delegation and review can take hours
+    )
+
+
+def tool_definitions(cfg: Config) -> dict[str, dict[str, Any]]:
+    roles = work_roles(cfg)
+    return {
+        "dispatch": {
+            "name": "dispatch",
+            "description": ("Hand a job to one of the team's agents and wait for the result. "
+                            + "; ".join(f"{r} = {config_mod.ROLES[r]}" for r in roles)
+                            + ". The agent cannot see this conversation, so the task must be self-contained."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "role": {"type": "string", "enum": roles},
+                    "task": {"type": "string", "description": "complete, self-contained instructions"},
+                    "continue": {"type": "boolean", "default": False,
+                                 "description": "true for a follow-up to this role's previous job"},
+                },
+                "required": ["role", "task"],
+            },
+        },
+        "quota": {
+            "name": "quota",
+            "description": "Remaining quota (5-hour and weekly windows) of every provider the team uses.",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+    }
+
+
+class Reception:
+    """State of one receptionist session (the MCP server process)."""
+
+    def __init__(self, cfg: Config, opts: orchestrator.RunOptions) -> None:
+        self.cfg, self.opts = cfg, opts
+        self.providers = orchestrator.load_providers(cfg, lambda w: None)
+        self.role_sessions: dict[str, str] = {}
+
+    def dispatch(self, args: dict[str, Any], progress: mcpserver.Progress) -> tuple[bool, str]:
+        role_name, task = args.get("role"), (args.get("task") or "").strip()
+        if role_name not in work_roles(self.cfg) or not task:
+            return False, f"role must be one of {work_roles(self.cfg)} and task must not be empty"
+        resume = self.role_sessions.get(role_name) if args.get("continue") else None
+
+        log_dir = self.opts.workdir / LOG_DIR
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{role_name}.log"
+        with log_path.open("a", encoding="utf-8") as log:
+            log.write(f"# {role_name} job\n\n{task}\n\n")
+
+            def note(text: str) -> None:
+                log.write(f"» {text}\n")
+                log.flush()
+                progress(text)
+
+            def on_event(spec, event) -> None:
+                if event.kind in (TOOL_CALL, MESSAGE, ERROR):
+                    log.write(f"[{spec.describe()}] {event.kind}: {event.text[:500]}\n")
+                    log.flush()
+                if event.kind == TOOL_CALL:
+                    progress(f"{spec.provider}: {event.text[:150]}")
+
+            if resume:
+                note(f"continuing {role_name}'s previous session")
+            role, reviewed = orchestrator.run_role(self.cfg, role_name, task, providers=self.providers,
+                                                   opts=self.opts, on_event=on_event, on_notice=note,
+                                                   resume=resume)
+            status = orchestrator.status_line(role, reviewed, self.opts)
+            log.write(f"\n· {status}\n")
+
+        session = orchestrator.last_session(role, reviewed)
+        if session:
+            self.role_sessions[role_name] = session
+        else:
+            self.role_sessions.pop(role_name, None)
+        chain = reviewed.chain
+        parts = [f"{role_name} job {status}", f"log: {log_path}"]
+        if reviewed.handoffs:
+            parts.append("handover notes: " + ", ".join(str(p) for p in reviewed.handoffs))
+        if reviewed.approved is False and reviewed.reviews:
+            parts.append("unresolved review issues:\n" + "\n".join(f"- {i}" for i in reviewed.reviews[-1].issues))
+        if not chain.ok and chain.final and chain.final.error:
+            parts.append(f"error: {chain.final.error}")
+        parts.append("")
+        parts.append(reviewed.final_text or "(the agent gave no final message)")
+        return chain.ok, "\n".join(parts)
+
+    def quota(self, args: dict[str, Any], progress: mcpserver.Progress) -> tuple[bool, str]:
+        providers = list(self.providers.values())
+        with ThreadPoolExecutor(max_workers=max(1, len(providers))) as pool:
+            reports = list(pool.map(lambda p: p.read_quota(), providers))
+        lines = []
+        for rep in reports:
+            if not rep.ok:
+                lines.append(f"{rep.provider}: unknown ({rep.error})")
+            elif not rep.windows:
+                lines.append(f"{rep.provider}: " + ("BLOCKED" if rep.blocked else "no limits reported")
+                             + (f" - {rep.note}" if rep.note else ""))
+            else:
+                windows = ", ".join(
+                    f"{w.label} {w.used:.0%} used" + (f" (resets {w.resets_at:%Y-%m-%d %H:%M} UTC)" if w.resets_at else "")
+                    for w in rep.windows)
+                lines.append(f"{rep.provider}: {windows}" + (" BLOCKED" if rep.blocked else ""))
+        return True, "\n".join(lines) or "no providers"
+
+    def serve(self, **kwargs) -> None:
+        defs = tool_definitions(self.cfg)
+        mcpserver.serve([mcpserver.Tool(defs["dispatch"], self.dispatch), mcpserver.Tool(defs["quota"], self.quota)],
+                        server_name="agent-hopper-reception", **kwargs)

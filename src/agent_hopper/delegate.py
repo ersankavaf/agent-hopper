@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, TextIO
 
 from . import config as config_mod
+from . import mcpserver
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
 
 # Set in the environment of every agent a subtask runs. A delegate server
@@ -160,61 +161,22 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
 
 def serve(cfg: config_mod.Config, run_subtask: SubtaskRunner, *, stdin: TextIO = sys.stdin,
           stdout: TextIO = sys.stdout, nested: bool = False) -> None:
-    """A minimal MCP server (JSON-RPC 2.0, newline-delimited, over stdio).
+    """Serve the delegate tool over stdio.
 
     nested: the server was started by an agent that is itself a subtask; it
     then lists no tools and refuses calls.
     """
+    definition = tool_definition(cfg)
+    allowed = definition["inputSchema"]["properties"]["role"]["enum"]
 
-    def reply(msg_id: Any, result: Any = None, error: dict[str, Any] | None = None) -> None:
-        msg: dict[str, Any] = {"jsonrpc": "2.0", "id": msg_id}
-        if error is not None:
-            msg["error"] = error
-        else:
-            msg["result"] = result
-        stdout.write(json.dumps(msg) + "\n")
-        stdout.flush()
+    def handle(args: dict[str, Any], progress) -> tuple[bool, str]:
+        role, task = args.get("role"), (args.get("task") or "").strip()
+        if role not in allowed or not task:
+            return False, f"role must be one of {allowed} and task must not be empty"
+        return run_subtask(role, task)
 
-    tool = tool_definition(cfg)
-    for line in stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        method, msg_id = msg.get("method"), msg.get("id")
-        if msg_id is None:  # a notification (e.g. notifications/initialized)
-            continue
-        if method == "initialize":
-            requested = (msg.get("params") or {}).get("protocolVersion") or "2025-06-18"
-            reply(msg_id, {"protocolVersion": requested, "capabilities": {"tools": {}},
-                           "serverInfo": {"name": "agent-hopper", "version": _version()}})
-        elif method == "ping":
-            reply(msg_id, {})
-        elif method == "tools/list":
-            reply(msg_id, {"tools": [] if nested else [tool]})
-        elif method == "tools/call" and nested:
-            reply(msg_id, {"isError": True, "content": [{"type": "text", "text":
-                  "delegate is only available to the lead agent; do this subtask yourself"}]})
-        elif method == "tools/call":
-            params = msg.get("params") or {}
-            args = params.get("arguments") or {}
-            role, task = args.get("role"), (args.get("task") or "").strip()
-            if params.get("name") != TOOL:
-                reply(msg_id, error={"code": -32602, "message": f"unknown tool {params.get('name')!r}"})
-            elif role not in tool["inputSchema"]["properties"]["role"]["enum"] or not task:
-                reply(msg_id, {"isError": True, "content": [{"type": "text", "text":
-                      f"role must be one of {tool['inputSchema']['properties']['role']['enum']} and task must not be empty"}]})
-            else:
-                try:
-                    ok, text = run_subtask(role, task)
-                except Exception as exc:  # report, never crash the lead's session
-                    ok, text = False, f"agent-hopper could not run the subtask: {exc}"
-                reply(msg_id, {"isError": not ok, "content": [{"type": "text", "text": text}]})
-        else:
-            reply(msg_id, error={"code": -32601, "message": f"method not found: {method}"})
+    mcpserver.serve([mcpserver.Tool(definition, handle)], stdin=stdin, stdout=stdout,
+                    refuse="delegate is only available to the lead agent; do this subtask yourself" if nested else None)
 
 
 def _version() -> str:

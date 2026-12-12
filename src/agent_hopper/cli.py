@@ -1,6 +1,7 @@
 """agent-hopper: one team of AI agents across the subscriptions you already have.
 
-  agent-hopper                 chat with the receptionist (like Claude Code)
+  agent-hopper                 talk to the receptionist in its own CLI (Claude Code, Codex, ...)
+  agent-hopper chat            the same in agent-hopper's own simple chat
   agent-hopper run "task"      one task, headless
   agent-hopper init            create the team setup file
   agent-hopper config check    validate it
@@ -380,7 +381,8 @@ def build_parser() -> argparse.ArgumentParser:
                                                            "then ~/.config/agent-hopper/config.toml)")
     sub = parser.add_subparsers(dest="command", metavar="{chat,run,init,config,quota,providers}")
 
-    ch = sub.add_parser("chat", help="talk to the receptionist interactively (the default with no command)")
+    ch = sub.add_parser("chat", help="agent-hopper's own chat with the receptionist (plain `agent-hopper` "
+                                     "opens the receptionist's own CLI instead)")
     ch.add_argument("--cwd", help="working directory for the agents (default: current)")
     ch.add_argument("--access", choices=list(run_mod.ACCESS_LEVELS),
                     help="access ceiling (default: each role's access, else workspace-write)")
@@ -420,6 +422,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="how often to check quota for providers that do not stream it (default: 60)")
     r.set_defaults(func=cmd_run)
 
+    mr = sub.add_parser("mcp-receptionist")  # started by the receptionist's CLI; hidden by the metavar
+    mr.add_argument("--cwd", required=True)
+    mr.add_argument("--max-access", choices=list(run_mod.ACCESS_LEVELS))
+    mr.set_defaults(func=cmd_mcp_receptionist)
+
     m = sub.add_parser("mcp-delegate")  # started by the lead agent's CLI; hidden by the metavar above
     m.add_argument("--cwd", required=True)
     m.add_argument("--max-access", choices=list(run_mod.ACCESS_LEVELS))
@@ -452,10 +459,52 @@ def cmd_chat(args: argparse.Namespace) -> int:
     return chat.run_chat(cfg, opts)
 
 
+def cmd_reception(args: argparse.Namespace) -> int:
+    """Plain `agent-hopper`: open the receptionist's own CLI with the team as tools."""
+    from . import reception
+
+    cfg = _checked_config(args)
+    workdir = Path(getattr(args, "cwd", None) or ".").resolve()
+    rec = cfg.roles.get("receptionist")
+    if rec is None:
+        display.notice("no receptionist in the config; using agent-hopper's own chat (messages go to lead)")
+        return cmd_chat(args)
+    try:
+        provider = registry.get(rec.primary.provider)()
+    except registry.ProviderLoadError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    server = reception.server_spec(cfg.path, workdir, getattr(args, "access", None))
+    command = provider.interactive_command(instructions=reception.instructions(cfg), mcp_servers=[server],
+                                           model=rec.primary.model, effort=rec.primary.effort)
+    if command is None or not provider.is_installed():
+        why = "is not installed" if not provider.is_installed() else "cannot take instructions and tools"
+        display.notice(f"{provider.display_name} {why}; using agent-hopper's own chat")
+        return cmd_chat(args)
+    if not getattr(args, "quiet", False):
+        display.notice(f"receptionist: {rec.primary.describe()} in {provider.display_name}; "
+                       f"team tools: dispatch, quota (job logs in .agent-hopper/logs/)")
+    os.chdir(workdir)
+    os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})  # the CLI takes over the terminal
+    return 0  # not reached
+
+
+def cmd_mcp_receptionist(args: argparse.Namespace) -> int:
+    from . import reception
+
+    cfg = _load_config(args)
+    if cfg is None:
+        print("agent-hopper mcp-receptionist: no config", file=sys.stderr)
+        return 2
+    opts = orchestrator.RunOptions(workdir=Path(args.cwd).resolve(), access=args.max_access)
+    reception.Reception(cfg, opts).serve()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.command is None:  # plain `agent-hopper`: the chat
-        return cmd_chat(args)
+    if args.command is None:  # plain `agent-hopper`: the receptionist in its own CLI
+        return cmd_reception(args)
     return args.func(args)
 
 

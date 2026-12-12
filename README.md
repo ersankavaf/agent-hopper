@@ -35,26 +35,28 @@ Claude basit işler (ffmpeg vb.; ffmpeg shell komutu olduğu için sadece bu rol
 
 ## Kullanım
 
-En kolayı, Claude Code gibi sohbet etmek: proje klasöründe sadece `agent-hopper` yaz.
+Proje klasöründe sadece `agent-hopper` yaz: resepsiyonistin **kendi CLI'ı** (Claude Code,
+Codex ya da Qwen Code) normal arayüzüyle açılır. agent-hopper ona iki şey ekler:
+"sen resepsiyonistsin, işi kendin yapma" talimatı ve ekibi araç olarak veren bir MCP
+sunucusu: `dispatch(role, task, continue)` ve `quota()`.
 
 ```
 $ agent-hopper
-agent-hopper  ·  ./agent-hopper.toml  ·  /help for commands
-› Merhaba, ekipte kimler var?
-Merhaba! Ben resepsiyonistim; isteklerini doğru ekip üyesine yönlendiriyorum ...
-› intro.mp4'ün ilk 10 saniyesini kes
-» receptionist → simple (Simple mechanical command to trim a video file.)
-→ run_command ffmpeg -y -i intro.mp4 -t 10 -c copy intro_short.mp4
-...
-› bir de 720p yap
-» receptionist → simple (Follow-up on the file simple just created.)
-» continuing simple's previous session
+» receptionist: claude haiku effort=low in Claude Code; team tools: dispatch, quota
+> test.mp4 videosunu 320x180'e küçültüp small.mp4 olarak kaydet
+  ⏺ agent_hopper - dispatch (role: "simple", task: "Resize the video file test.mp4 ...")
+  test.mp4 videosunu 320x180'e küçülttüm ve small.mp4 olarak kaydettim. ...
 ```
 
-- Resepsiyonist konuşmayı hatırlar; basit sorulara kendisi cevap verir, iş gerekiyorsa
-  görevi eksiksiz yazıp doğru role verir. Takip mesajları aynı agent'ın oturumunu sürdürür.
-- Komutlar: `/team`, `/quota`, `/role lead|mid|simple|auto`, `/access <seviye>`, `/clear`,
-  `/help`, `/exit` (ya da Ctrl+D). Ctrl+C sadece çalışan işi durdurur.
+- Resepsiyonist sohbete kendisi cevap verir; iş gerekiyorsa görevi eksiksiz yazıp
+  `dispatch` ile doğru role verir. Takipte (`continue: true`) aynı agent'ın oturumu sürer.
+- İşin ilerleyişi MCP ilerleme bildirimleriyle gider ve `.agent-hopper/logs/` altına yazılır
+  (canlı izlemek için `tail -f`).
+- Resepsiyonist kendi başına dosya değiştirmez: Claude'da `Edit/Write/Bash` kapalı, Codex'te
+  sandbox salt okunur.
+- Resepsiyonistin sağlayıcısı bunu desteklemiyorsa (Antigravity, Muse) ya da config'te
+  resepsiyonist yoksa agent-hopper'ın kendi basit sohbeti açılır; onu her zaman
+  `agent-hopper chat` ile de açabilirsin.
 
 Tek seferlik ve script'ler için:
 

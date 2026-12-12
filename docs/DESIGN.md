@@ -90,9 +90,32 @@ Kullanıcı ──▶ Resepsiyonist ──▶ Lead / Orta / Basit
 - Agent'lar arası iş ataması doğrudan yapılır; işi bölen agent, alt işin
   hangi seviyeye gideceğine kendisi karar verir.
 
-## Etkileşimli sohbet (`agent-hopper`) — uygulandı
+## Resepsiyonist kendi CLI'ında (`agent-hopper`) — uygulandı
 
-`chat.py`. Komut verilmeden çalıştırınca Claude Code benzeri bir sohbet açılır.
+`reception.py`. Kendi terminal arayüzümüzü yazmak yerine resepsiyonistin sağlayıcısının
+etkileşimli CLI'ı açılır (`os.execvp`, terminal tamamen ona geçer):
+
+- `Provider.interactive_command(instructions, mcp_servers, model, effort)` isteğe bağlı
+  sözleşme metodu. Claude: `--append-system-prompt`, `--mcp-config`, `--allowedTools`
+  (bizim araçlar), `--disallowedTools Edit Write NotebookEdit Bash`. Codex:
+  `-c developer_instructions=...`, `-c mcp_servers.*`, `--sandbox read-only`. Qwen:
+  `--append-system-prompt`, `--mcp-config`, `--allowed-tools`. Antigravity ve Muse'da
+  talimat bayrağı yok → `None` → agent-hopper'ın kendi sohbeti (`chat.py`).
+- `agent-hopper mcp-receptionist` sunucusu oturum boyunca yaşar: `dispatch(role, task,
+  continue)` işi `orchestrator.run_role` ile çalıştırır (delege, erişim, devir, kritik),
+  ilerlemeyi `notifications/progress` olarak gönderir ve log'a yazar; rol oturumlarını
+  hatırladığı için `continue: true` aynı agent'ı sürdürür. `quota()` kotaları verir.
+- MCP araç zaman aşımı 6 saat (uzun lead işleri için).
+- Ortak MCP döngüsü `mcpserver.py`'de; `delegate` sunucusu da onu kullanır.
+
+Gerçek deneme: Claude Code içindeki Haiku resepsiyonist, ffmpeg işini `dispatch` ile
+`simple`'a (Antigravity) verdi ve sonucu özetledi; komutsuz `agent-hopper` gerçek Claude
+Code arayüzünü açtı.
+
+## Etkileşimli sohbet (`agent-hopper chat`) — uygulandı
+
+`chat.py`. agent-hopper'ın kendi basit sohbeti; resepsiyonistin CLI'ı talimat ve MCP
+alamıyorsa varsayılan olarak bu açılır.
 
 - Her mesaj resepsiyoniste gider (salt okunur). Resepsiyonist JSON ile karar verir:
   `{"action": "reply", "text": ...}` (kendisi cevap verir) ya da
