@@ -59,9 +59,9 @@ def _clip(text: str, limit: int = 48) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def _print_table(reports: list[QuotaReport]) -> None:
+def _quota_table(reports: list[QuotaReport], out=None) -> str:
     now = datetime.now(timezone.utc)
-    out = sys.stdout
+    out = out or sys.stdout
     rows = []
     for rep in reports:
         name = display.provider_name(rep.provider, out)
@@ -92,8 +92,12 @@ def _print_table(reports: list[QuotaReport]) -> None:
         headers = ["provider", "window", "used", "resets"]
     else:
         headers = ["provider", "window", "used", "resets", ""]
-    print(f"{display.icon('quota', out)} " + display.style("Quota", display.BOLD, stream=out))
-    print(display.table(headers, rows, out))
+    return (f"{display.icon('quota', out)} " + display.style("Quota", display.BOLD, stream=out) + "\n"
+            + display.table(headers, rows, out))
+
+
+def _print_table(reports: list[QuotaReport]) -> None:
+    print(_quota_table(reports))
 
 
 def cmd_providers(args: argparse.Namespace) -> int:
@@ -143,9 +147,18 @@ def cmd_quota(args: argparse.Namespace) -> int:
             display.error(str(exc))
             return 2
 
-    with ThreadPoolExecutor(max_workers=len(instances)) as pool:
-        reports = list(pool.map(lambda p: p.read_quota(allow_spend=args.allow_spend), instances))
+    def read() -> list[QuotaReport]:
+        with ThreadPoolExecutor(max_workers=len(instances)) as pool:
+            reports = list(pool.map(lambda p: _safe_quota(p, args.allow_spend), instances))
+        from . import status
+        status.save_quota(reports, status.QUOTA_CACHE)  # the receptionist's status line reads it too
+        return reports
 
+    if not (args.once or args.json) and sys.stdout.isatty():
+        from . import live
+        return live.watch(read, _quota_table, interval=max(10.0, args.interval), out=sys.stdout)
+
+    reports = read()
     if args.json:
         print(json.dumps([r.to_dict() for r in reports], indent=2))
     else:
@@ -154,6 +167,13 @@ def cmd_quota(args: argparse.Namespace) -> int:
             for r in reports:
                 print(display.style(f"  {r.provider}: source = {r.source}", display.GRAY, stream=sys.stdout))
     return 0 if any(r.ok for r in reports) else 1
+
+
+def _safe_quota(provider, allow_spend: bool) -> QuotaReport:
+    try:
+        return provider.read_quota(allow_spend=allow_spend)
+    except Exception as exc:  # noqa: BLE001 - one broken plugin must not hide the others
+        return QuotaReport(provider.name, error=f"{type(exc).__name__}: {exc}"[:200])
 
 
 def _installed_providers() -> dict:
@@ -504,12 +524,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_providers)
 
-    q = sub.add_parser("quota", help="show remaining quota per provider")
+    q = sub.add_parser("quota", help="show remaining quota per provider, updating live (Ctrl-C to quit)")
     q.add_argument("providers", nargs="*", help="provider names (default: every installed provider)")
     q.add_argument("--json", action="store_true", help="machine-readable output")
     q.add_argument("--allow-spend", action="store_true",
                    help="if no free method works, allow a tiny model call that costs a little quota")
     q.add_argument("-v", "--verbose", action="store_true", help="show where each number came from")
+    q.add_argument("--once", action="store_true",
+                   help="print once and exit (default in a terminal: stay open and keep updating)")
+    q.add_argument("-n", "--interval", type=float, default=60.0, metavar="SECONDS",
+                   help="how often to read the quota again while open (default: 60, minimum 10)")
     q.set_defaults(func=cmd_quota)
     return parser
 

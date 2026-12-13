@@ -75,9 +75,11 @@ agent-hopper run --role simple --access read-only "görev"
 agent-hopper run --provider codex --model gpt-6-luna "görev"
 agent-hopper run --resume <session_id> "devam et"
 agent-hopper providers          # yüklü plugin'ler
-agent-hopper quota              # kurulu tüm sağlayıcıların kotası
-agent-hopper quota codex --json # makine tarafından okunur çıktı
-agent-hopper quota -v           # değerlerin nereden okunduğu
+agent-hopper quota              # kotalar ekranda kalır ve kendini günceller (Ctrl-C ile çık)
+agent-hopper quota -n 30        # 30 saniyede bir yeniden oku (varsayılan 60, en az 10)
+agent-hopper quota --once       # bir kere yaz ve çık
+agent-hopper quota codex --json # makine tarafından okunur çıktı (bir kere)
+agent-hopper quota -v --once    # değerlerin nereden okunduğu
 ```
 
 ```
@@ -87,6 +89,8 @@ claude    5h session  9%    #.........  12:20 (in 4h 01m)
 codex     5h          100%  ##########  12:01 (in 3h 42m)         BLOCKED
           weekly      16%   ##........  Dec 19 07:01 (in 6d 22h)
 ```
+
+Terminalde `agent-hopper quota` ekranda açık kalır: kota her dakika yeniden okunur, sıfırlanma geri sayımları ve "son güncelleme" her saniye ilerler. Bir sağlayıcı bir kere okunamazsa son iyi değer gösterilmeye devam eder ve altta uyarı çıkar. Çıktı bir dosyaya ya da başka bir komuta yönlendirilince bir kere yazılır.
 
 Kota okuma ücretsizdir (model çağrılmaz). `--allow-spend`, ücretsiz yöntem
 çalışmazsa küçük bir model çağrısına izin verir.

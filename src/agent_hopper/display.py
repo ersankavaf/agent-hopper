@@ -78,7 +78,7 @@ ICONS = {  # name: (emoji, ascii)
     "session": ("🔗", "~"), "lock": ("🔒", "[r]"), "unlock": ("🔓", "[w]"), "delegate": ("🤝", "=>"),
     "route": ("🧭", "->"), "resume": ("🔁", "<<"), "file": ("📝", "+"), "config": ("📋", "#"),
     "read": ("📖", "r"), "search": ("🔎", "?"), "edit": ("📝", "e"), "shell": ("💻", "$"),
-    "web": ("🌐", "w"), "tool": ("🔧", "-"), "log": ("📂", "L"),
+    "web": ("🌐", "w"), "tool": ("🔧", "-"), "log": ("📂", "L"), "wait": ("⏳", ".."),
     "receptionist": ("💁", "R"), "lead": ("🧠", "L"), "mid": ("👷", "M"), "simple": ("⚡", "S"),
     "critic": ("🔍", "C"), "installed": ("🟢", "+"), "missing": ("⚪", "-"), "team": ("👥", "T"),
 }

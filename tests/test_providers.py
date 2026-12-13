@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -182,7 +183,9 @@ class PluginTests(unittest.TestCase):
 
         try:
             self.assertIs(registry.get("fake"), FakeProvider)
-            self.assertEqual(main(["quota", "fake", "--json"]), 0)
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch("agent_hopper.status.QUOTA_CACHE", Path(tmp) / "quota.json"):
+                self.assertEqual(main(["quota", "fake", "--json"]), 0)
         finally:
             registry.unregister("fake")
 
