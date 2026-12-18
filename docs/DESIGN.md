@@ -203,7 +203,7 @@ Bir tur:
 | propose | ikisi, paralel | salt okunur | kendi araştırması ve önerisi; sonunda `{"discuss", "act"}` |
 | review | ikisi, paralel | salt okunur | karşı önerinin eleştirisi ve güncel pozisyon; `{"agree", "act"}` |
 | agree | başkan (yoksa partner) | salt okunur | kullanıcıya ortak cevap; `{"next": "implement" \| "ask_user", "plan"}` |
-| implement | başkan, partner inceler | rolün `access`'i | `orchestrator.run_role`, `critic` = partner |
+| implement | başkan yapar, partner sonucu inceler | rolün `access`'i | `orchestrator.run_role`, `critic` = partner, `critic_prompt` = `RESULT_REVIEW` |
 
 - **Tartışmasız mesajlar:** İki üye de `discuss: false` derse review ve agree atlanır.
 - **Uygulama şartı:** `next == "implement"` olmalı, iki üye de `agree` ve `act` demiş olmalı.
@@ -212,6 +212,11 @@ Bir tur:
 - **Oturumlar:** Her üye bütün adımlarda kendi oturumunu sürdürür. Başkan uygulamayı tartıştığı
   oturumda yapar (`resume`). Partner incelemeyi kendi oturumunda yapar: `ReviewedRunner.run`'a
   bunun için `critic_resume` eklendi.
+- **Sonucu incelemek:** Partner kodu satır satır değil, sonucu inceler (`RESULT_REVIEW`): çıktı
+  dosyaları, test ve komut çıktıları; kodu sadece riskli yerlerde okur. Bunun için başkanın
+  uygulama raporunda kanıt istenir: komutlar ve çıktıları, üretilen dosyalar, riskli yerler.
+- **Kendi işini onaylamak yok:** Kritik işi kendisi devraldıysa (ör. başkanın kotası bitti)
+  `ReviewedRunner` incelemeyi atlar ve sonucu "the critic did the work itself" diye raporlar.
 - **Dil:** Ortak cevap ve uygulama raporu prompt'larına kullanıcının mesajı alıntılanır. Küçük
   modeller oturumun başındaki dili unutup İngilizce yazıyordu.
 

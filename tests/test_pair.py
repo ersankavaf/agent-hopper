@@ -100,7 +100,9 @@ class PairTests(unittest.TestCase):
         self.assertIn("Add --verbose to cli.py", work.prompt)
         check = b.requests[2]
         self.assertEqual((check.access, check.resume), ("read-only", "b1"))  # the partner reviews in its own
-        self.assertIn("reviewer", check.prompt)
+        self.assertIn("Check the result", check.prompt)  # the outcome, not the code
+        self.assertIn("Added --verbose; tests pass.", check.prompt)
+        self.assertIn("the commands you ran", work.prompt)  # the doer leaves evidence to check
         self.assertEqual(self.answers, ["We add --verbose."])  # shown before the work started
         self.assertIn("Added --verbose; tests pass.", result.answer)
 

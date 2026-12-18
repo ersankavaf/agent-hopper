@@ -18,9 +18,10 @@ Each user message goes to both members at once:
   4. implement  only when the user asked for work to be done (code, commands,
                 videos, ...), both agree and nothing is
                 left for the user to choose: the chair does the work in its own
-                session (it remembers the discussion), and the partner reviews it
-                in its own session (actor-critic). If the chair runs out of quota,
-                the partner takes over.
+                session (it remembers the discussion), and the partner checks the
+                result in its own session: the output, not the code, which it reads
+                only where it matters. If the chair runs out of quota, the partner
+                takes over, and then nobody reviews the work.
 
 A message that needs no decision (small talk, a plain question) skips steps 2
 and 3: the chair's answer is shown.
@@ -156,13 +157,43 @@ for the user to choose. Otherwise "ask_user": the user decides first.
 
 IMPLEMENT = """The pair agreed on what to do, and the user asked for it. Do it now, all of it yourself: \
 change files, run commands, tests and tools such as ffmpeg as the plan needs. Follow the plan, check \
-the result (run the tests, look at the output files), then report what you did and how you checked it. Write the report in the language of the user's message:
+the result (run the tests, look at the output files).
+
+Your partner will check the result, not read all of your code, so end with a report it can verify:
+- what you did, and the files you changed
+- the commands you ran (tests, scripts, ffmpeg, ...) and the key lines of their output
+- the files the work produced (videos, images, logs, metrics), with their paths
+- what is risky or unusual, and where in the code it is
+- how to check that it works Write the report in the language of the user's message:
 
 > {message}
 
 # Plan
 
 {plan}
+"""
+
+RESULT_REVIEW = """Your partner has done the work the two of you agreed on. Check the result. Do not \
+fix anything yourself and do not change any files.
+
+Judge the outcome, not the code style:
+- Does the result do what the user asked and what you agreed on?
+- Look at the evidence yourself: the files it produced (videos, images, logs, metrics), and the \
+test and command output. Run quick read-only checks where that helps. The report may be incomplete \
+or wrong.
+- Read the code only where it matters: tricky logic, risky changes, or where the result looks wrong.
+
+Reply with JSON only, no other text:
+{{"verdict": "approve" or "revise", "issues": ["<specific, actionable problem with the result>", ...]}}
+Use "revise" only for real problems, and then list every one of them.
+
+# The task
+
+{task}
+
+# Your partner's report
+
+{report}
 """
 
 CONTEXT_HEAD = "# What happened since you last took part\n\n"
@@ -583,7 +614,7 @@ class Pair:
                                             on_event=self.on_impl_event, on_notice=self.notice,
                                             prompt=IMPLEMENT.format(plan=plan, message=_quote(message)),
                                             resume=resume,
-                                            critic_resume=critic_resume)
+                                            critic_resume=critic_resume, critic_prompt=RESULT_REVIEW)
         session = orchestrator.last_session(reviewed)
         if session and session[0] == doer_spec:
             doer.session = session[1]

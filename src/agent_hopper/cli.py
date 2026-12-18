@@ -237,7 +237,7 @@ def _summary(cfg: config_mod.Config) -> None:
             say(gray("   ↳ fallback  ") + display.agent_text(fb, out))
         if role.partner:
             say(gray("   ⇄ partner   ") + display.agent_text(role.partner, out)
-                + gray("  (thinks every request through with the lead, reviews its work)"))
+                + gray("  (thinks every request through with the lead, checks the result of its work)"))
         elif role.critic:
             say(gray(f"   {display.icon('critic', out)} critic   ") + display.agent_text(role.critic, out)
                 + gray(f"  (max {role.critic_rounds} rounds)"))

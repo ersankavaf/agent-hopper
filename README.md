@@ -49,9 +49,11 @@ Her mesajın iki modele aynı anda gider:
    nerede yanlış, onu söyler ve kendi pozisyonunu günceller.
 3. **Ortak cevap:** Başkan çiftin cevabını yazar: önerdikleri yol, alternatifler ve hâlâ farklı
    düşünüyorlarsa iki tarafın görüşü. Karar vermen gereken bir şey varsa onu sorarlar.
-4. **Uygulama:** Sadece sen bir değişiklik istediysen, ikisi anlaştıysa ve seçmen gereken bir şey
-   kalmadıysa yapılır. Başkan işi, tartıştığı oturumun içinde yapar. Partner de sonucu kendi
-   oturumunda inceler, yani tartışmayı hatırlayarak.
+4. **Uygulama:** Sadece sen bir iş istediysen (kod, komut, test, video...), ikisi anlaştıysa ve
+   seçmen gereken bir şey kalmadıysa yapılır. Başkan işi, tartıştığı oturumun içinde kendisi yapar
+   ve raporuna kanıt koyar: çalıştırdığı komutlar ve çıktıları, ürettiği dosyalar, riskli yerler.
+   Partner de **sonucu** kendi oturumunda, yani tartışmayı hatırlayarak inceler: çıktı dosyalarına,
+   videolara, metriklere ve test sonuçlarına bakar. Kodu sadece önemli yerlerde okur.
    Aksi halde sana sorarlar. "Tamam, ikinci yolla yap" dediğinde uygularlar.
 
 Sohbet ya da basit bir soru tartışmaya gerek görmez: 2. ve 3. adımlar atlanır, başkan cevap verir.
@@ -61,7 +63,8 @@ Sohbet ya da basit bir soru tartışmaya gerek görmez: 2. ve 3. adımlar atlan�
 - Bu durum ekranda yazar. Bitenin kotası açılıp açılmadığı bir sonraki mesajda yeniden kontrol edilir.
 - Geri gelen model kaçırdığı turların özetini alır: sorduğun şeyler, verilen cevaplar, yapılan işler.
   Böylece ikisi aynı yerden devam eder.
-- Uygulama sırasında başkanın kotası biterse işi partner devralır.
+- Uygulama sırasında başkanın kotası biterse işi partner devralır. O zaman işi inceleyecek kimse
+  kalmaz; sonuç "incelenmedi" olarak bildirilir, partner kendi işini onaylamaz.
 
 Sohbette `/details`, son mesajın bütün tartışmasını gösterir: iki öneri ve iki eleştiri. Hepsi
 `.agent-hopper/logs/*-pair-*.log` dosyalarına da yazılır. `/clear` iki modele de yeni oturum açar,

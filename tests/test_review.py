@@ -134,3 +134,19 @@ class LoopTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelfReviewTests(unittest.TestCase):
+    def test_a_critic_that_took_the_work_over_does_not_review_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            actor = FakeProvider("a", [], quotas=[report(blocked=True, provider="a")])
+            critic = FakeProvider("c", [[init("s2"), done("did it", session="s2")]])
+            role = RoleConfig("lead", AgentSpec("a", "m"), [AgentSpec("c", "m")], AgentSpec("c", "m"), 2)
+            notices = []
+            res = ReviewedRunner(role, RULES, {"a": actor, "c": critic}, workdir=Path(tmp), poll_interval=30,
+                                 on_notice=notices.append).run("Write a.py")
+            self.assertTrue(res.ok)
+            self.assertEqual(len(critic.requests), 1)  # it worked, it did not also judge its own work
+            self.assertIsNone(res.approved)
+            self.assertIn("did the work itself", res.summary())
+

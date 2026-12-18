@@ -182,9 +182,12 @@ class ReviewedRunner:
                               access="read-only", timeout=self.critic_timeout, **kwargs)
 
     def run(self, task: str, *, prompt: str | None = None, resume: "Resume | str | None" = None,
-            review: bool = True, critic_resume: str | None = None) -> ReviewedResult:
+            review: bool = True, critic_resume: str | None = None,
+            critic_prompt: str | None = None) -> ReviewedResult:
         """critic_resume: a session of the critic's agent to review in (a pair's
-        partner reviews in the session where it discussed the work)."""
+        partner reviews in the session where it discussed the work).
+        critic_prompt: the first review's prompt instead of CRITIC_PROMPT, with
+        the same {task} and {report} fields."""
         chain = self._actor().run(task, prompt=prompt, resume=resume)
         result = ReviewedResult(chain, chains=[chain])
         critic = self.role.critic
@@ -196,9 +199,14 @@ class ReviewedRunner:
             self.notice(f"{self.role.name}: critic review {round_no}/{self.role.critic_rounds} "
                         f"by {critic.describe()}")
             report = result.chain.final_text or "(the agent gave no report)"
-            critic_prompt = (RECHECK_PROMPT.format(report=report) if critic_session and round_no > 1
-                             else CRITIC_PROMPT.format(task=task.strip(), report=report))
-            critic_chain = self._critic().run(critic_prompt, resume=critic_session)
+            doer = next((a.agent for a in reversed(result.chain.attempts) if a.result), None)
+            if doer == critic:  # it took the work over: nobody else is left to check it
+                result.reviews.append(Review(round_no, critic, None, note="the critic did the work itself"))
+                self.notice(f"{self.role.name}: {critic.describe()} did the work itself, so it is not reviewed")
+                break
+            prompt_text = (RECHECK_PROMPT.format(report=report) if critic_session and round_no > 1
+                           else (critic_prompt or CRITIC_PROMPT).format(task=task.strip(), report=report))
+            critic_chain = self._critic().run(prompt_text, resume=critic_session)
             if not critic_chain.ok:
                 why = "critic unavailable" + (" (out of quota)" if critic_chain.out_of_quota else "")
                 result.reviews.append(Review(round_no, critic, None, note=why))
