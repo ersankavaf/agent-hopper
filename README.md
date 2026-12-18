@@ -54,6 +54,11 @@ Her mesajın iki modele aynı anda gider:
    ve raporuna kanıt koyar: çalıştırdığı komutlar ve çıktıları, ürettiği dosyalar, riskli yerler.
    Partner de **sonucu** kendi oturumunda, yani tartışmayı hatırlayarak inceler: çıktı dosyalarına,
    videolara, metriklere ve test sonuçlarına bakar. Kodu sadece önemli yerlerde okur.
+5. **Sonuçları ikisi de yorumlar:** İş bitince ikisi de sonuçlara kendisi bakar. Testleri
+   çalıştırır, videoyu inceler, metrikleri hesaplar ve kendi yorumunu yazar: sonuçlar ne gösteriyor,
+   ne işe yaradı, ne şaşırttı, sırada ne yapılmalı. Yorumlanacak bir şey varsa birbirlerinin
+   yorumunu okurlar ve başkan ikisinin görüşünü birleştirip sana yazar. Yoksa iki yorum ayrı ayrı
+   gösterilir. Bu adımda rolün yetkisiyle çalışırlar, ama proje dosyalarını değiştirmezler.
    Aksi halde sana sorarlar. "Tamam, ikinci yolla yap" dediğinde uygularlar.
 
 Sohbet ya da basit bir soru tartışmaya gerek görmez: 2. ve 3. adımlar atlanır, başkan cevap verir.

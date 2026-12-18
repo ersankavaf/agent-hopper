@@ -86,10 +86,12 @@ class PairTests(unittest.TestCase):
                                reply("Fine.", {"agree": True, "act": True}, "a1"),
                                reply("We add --verbose.", {"next": "implement", "plan": "Add --verbose to cli.py"},
                                      "a1"),
-                               [init("a1"), done("Added --verbose; tests pass.", session="a1")]])
+                               [init("a1"), done("Added --verbose; tests pass.", session="a1")],
+                               reply("12/12 tests pass; nothing surprising.", {"discuss": False}, "a1")])
         b = FakeProvider("b", [reply("Add --verbose, also -v.", {"discuss": True, "act": True}, "b1"),
                                reply("Agreed.", {"agree": True, "act": True}, "b1"),
-                               [init("b1"), done('{"verdict": "approve", "issues": []}', session="b1")]])
+                               [init("b1"), done('{"verdict": "approve", "issues": []}', session="b1")],
+                               reply("Output looks right; add -v next.", {"discuss": False}, "b1")])
         result = self.pair(a, b).turn("--verbose ekle")
 
         self.assertTrue(result.implemented)
@@ -103,8 +105,36 @@ class PairTests(unittest.TestCase):
         self.assertIn("Check the result", check.prompt)  # the outcome, not the code
         self.assertIn("Added --verbose; tests pass.", check.prompt)
         self.assertIn("the commands you ran", work.prompt)  # the doer leaves evidence to check
-        self.assertEqual(self.answers, ["We add --verbose."])  # shown before the work started
+        self.assertEqual(self.answers[0], "We add --verbose.")  # shown before the work started
         self.assertIn("Added --verbose; tests pass.", result.answer)
+        # Then both look at the results and each gives its own reading.
+        self.assertEqual((len(a.requests), len(b.requests)), (5, 4))
+        for look in (a.requests[4], b.requests[3]):
+            self.assertEqual(look.access, "workspace-write")  # the role's access: they may run checks
+            self.assertIn("look at the results", look.prompt)
+            self.assertIn("Added --verbose; tests pass.", look.prompt)
+        self.assertEqual((a.requests[4].resume, b.requests[3].resume), ("a1", "b1"))
+        self.assertIn("12/12 tests pass", result.results)  # nothing to argue about: both readings shown
+        self.assertIn("add -v next", result.results)
+        self.assertEqual(self.answers[1], result.results)
+
+    def test_results_worth_discussing_are_discussed(self):
+        a = FakeProvider("a", [reply("Train 10k steps.", {"discuss": False, "act": True}, "a1"),
+                               [init("a1"), done("Trained; reward 41 (was 30). Video: out/run.mp4", session="a1")],
+                               reply("Reward up 37%; gait still stiff.", {"discuss": True}, "a1"),
+                               [init("a1"), done("B is right about the falls.", session="a1")],
+                               [init("a1"), done("**Sonuçlar:** ödül arttı, düşmeler var. **Sonraki:** ...",
+                                                 session="a1")]])
+        b = FakeProvider("b", [reply("Train 10k steps.", {"discuss": False, "act": True}, "b1"),
+                               [init("b1"), done('{"verdict": "approve", "issues": []}', session="b1")],
+                               reply("Reward up, but it falls at 0:07 in the video.", {"discuss": True}, "b1"),
+                               [init("b1"), done("Agree on stiffness.", session="b1")]])
+        result = self.pair(a, b).turn("10k adım eğit ve videoyu çıkar")
+        self.assertIn("it falls at 0:07", a.requests[3].prompt)  # each reads the other's reading
+        self.assertIn("gait still stiff", b.requests[3].prompt)
+        self.assertIn("Agree on stiffness.", a.requests[4].prompt)  # the chair sums up both
+        self.assertTrue(result.results.startswith("**Sonuçlar:**"))
+        self.assertIn("**Sonuçlar:**", result.answer)
 
     def test_small_talk_skips_the_discussion(self):
         a = FakeProvider("a", [reply("Merhaba!", {"discuss": False, "act": False}, "a1")])

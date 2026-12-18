@@ -204,6 +204,9 @@ Bir tur:
 | review | ikisi, paralel | salt okunur | karşı önerinin eleştirisi ve güncel pozisyon; `{"agree", "act"}` |
 | agree | başkan (yoksa partner) | salt okunur | kullanıcıya ortak cevap; `{"next": "implement" \| "ask_user", "plan"}` |
 | implement | başkan yapar, partner sonucu inceler | rolün `access`'i | `orchestrator.run_role`, `critic` = partner, `critic_prompt` = `RESULT_REVIEW` |
+| results | ikisi, paralel | rolün `access`'i | sonuçlara kendileri bakar, kendi yorumu ve sonraki adımlar; `{"discuss"}` |
+| results review | ikisi, paralel | salt okunur | sadece `discuss` varsa: karşı yorumu okur, kendi yorumunu günceller |
+| results, joint | başkan (yoksa partner) | salt okunur | iki görüşü birleştirir; `discuss` yoksa iki yorum ayrı ayrı gösterilir |
 
 - **Tartışmasız mesajlar:** İki üye de `discuss: false` derse review ve agree atlanır.
 - **Uygulama şartı:** `next == "implement"` olmalı, iki üye de `agree` ve `act` demiş olmalı.
@@ -215,6 +218,11 @@ Bir tur:
 - **Sonucu incelemek:** Partner kodu satır satır değil, sonucu inceler (`RESULT_REVIEW`): çıktı
   dosyaları, test ve komut çıktıları; kodu sadece riskli yerlerde okur. Bunun için başkanın
   uygulama raporunda kanıt istenir: komutlar ve çıktıları, üretilen dosyalar, riskli yerler.
+- **Sonuç değerlendirmesi (`_debrief`):** Partnerin incelemesi sadece "onay / düzelt" kararı
+  verir. Sonuçların ne anlama geldiğini ve sırada ne yapılacağını ise iki üye de kendisi çıkarır.
+  - Bu adım rolün yetkisiyle çalışır. Salt okunur modda Claude'da shell olmadığı için Opus testi ya
+    da ffprobe'u yeniden çalıştıramıyordu, gerçek denemede bu görüldü.
+  - Proje dosyaları değiştirilmez, kontrol için üretilen dosyalar proje dışına yazılır.
 - **Kendi işini onaylamak yok:** Kritik işi kendisi devraldıysa (ör. başkanın kotası bitti)
   `ReviewedRunner` incelemeyi atlar ve sonucu "the critic did the work itself" diye raporlar.
 - **Dil:** Ortak cevap ve uygulama raporu prompt'larına kullanıcının mesajı alıntılanır. Küçük

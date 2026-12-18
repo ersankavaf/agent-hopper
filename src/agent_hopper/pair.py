@@ -22,6 +22,10 @@ Each user message goes to both members at once:
                 result in its own session: the output, not the code, which it reads
                 only where it matters. If the chair runs out of quota, the partner
                 takes over, and then nobody reviews the work.
+  5. results    after the work, both look at the results themselves (outputs,
+                test results, metrics) and each writes its own reading and ideas
+                for what to do next; when there is something to interpret they
+                read each other's, and the chair sums up both views for the user
 
 A message that needs no decision (small talk, a plain question) skips steps 2
 and 3: the chair's answer is shown.
@@ -48,6 +52,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from . import config as config_mod
 from . import orchestrator
 from . import run as run_mod
 from .config import AgentSpec, Config, RoleConfig
@@ -196,6 +201,61 @@ Use "revise" only for real problems, and then list every one of them.
 {report}
 """
 
+ANALYZE = """# The work is done: look at the results
+
+The report of the work:
+
+---
+{report}
+---
+
+Look at the results yourself now: the files the work produced (videos, images, logs, metrics), the \
+test results and the command output. Check them yourself where it helps: run the tests, inspect a \
+video (ffprobe, a few frames), compute a metric; the report may be incomplete. Do not change the \
+project's files: put anything you make for checking in a temporary folder outside the project. \
+Your partner is doing the same; you will see its reading next.
+
+Then write your own reading of the results, in Markdown, in the language of the user's message:
+
+> {message}
+
+- what the results show, with the numbers that matter
+- what worked, what did not, and anything surprising
+- what you think should be done next, and why
+
+End with one line of JSON, nothing after it:
+{{"discuss": true or false}}
+- discuss: false only when there is nothing to interpret (say, a small change whose tests pass).
+"""
+
+ANALYSIS_REVIEW = """{other} read the results like this:
+
+---
+{analysis}
+---
+
+Check its reading against the results and against your own. What did it see that you missed? \
+Where is it wrong? Then give your revised reading and what you think should be done next. Be \
+concise.
+"""
+
+DEBRIEF = """{other}'s revised reading of the results:
+
+---
+{review}
+---
+
+You speak for the pair. Write the user a short assessment of the results, in Markdown, in the \
+language of the user's message:
+
+> {message}
+
+- **What the results show**: the numbers that matter and what they mean
+- **Where we differ**: each side's reading, put fairly, if you disagree (leave out if you agree)
+- **Next steps**: what you both suggest, with the options if there are several
+Present your partner's view as fairly as your own.
+"""
+
 CONTEXT_HEAD = "# What happened since you last took part\n\n"
 FRESH_HEAD = ("# Earlier in this conversation\n\n_You are starting without your earlier session; this is what "
               "happened before. Check the current files yourself._\n\n")
@@ -250,6 +310,7 @@ class Member:
     out: str | None = None  # why it sits this turn out
     proposal: str = ""
     review: str = ""
+    analysis: str = ""
     meta: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -269,6 +330,7 @@ class TurnResult:
     implemented: bool = False
     impl_ok: bool | None = None
     impl_status: str = ""
+    results: str = ""  # the pair's reading of the work's results
     log: Path | None = None
     ok: bool = True
     shown: bool = False  # on_answer was called
@@ -350,6 +412,7 @@ class Pair:
         self.b = Member("b", RoleConfig("lead-partner", lead.partner, []))
         self.last: dict[str, Any] = {}  # the last turn's full discussion, for /details
         self._last_text: dict[str, str] = {}
+        self._turn_log: Path | None = None
         self._restore()
 
     @property
@@ -403,11 +466,12 @@ class Pair:
     def _other(self, m: Member) -> Member:
         return self.b if m is self.a else self.a
 
-    def _ask(self, m: Member, prompt: str, *, fresh_prompt: str | None = None, system: str) -> bool:
+    def _ask(self, m: Member, prompt: str, *, fresh_prompt: str | None = None, system: str,
+             access: str = "read-only") -> bool:
         """One step for one member, in its own session. False: it could not
         answer (out of quota, or an error); m.out says why."""
         runner = HandoverRunner(m.chain, self.cfg.handover, self.providers, workdir=self.opts.workdir,
-                                access="read-only", timeout=self.step_timeout, poll_interval=self.opts.poll_interval,
+                                access=access, timeout=self.step_timeout, poll_interval=self.opts.poll_interval,
                                 system_prompt=system, on_event=lambda spec, event: self.on_event(m, spec, event),
                                 on_notice=lambda text: None)
         resume = (m.spec, m.session) if m.spec and m.session else None
@@ -469,13 +533,11 @@ class Pair:
         turns = self.store.turns()
         n = (turns[-1]["n"] if turns else 0) + 1
         for m in self.members:
-            m.proposal, m.review, m.meta = "", "", {}
+            m.proposal, m.review, m.analysis, m.meta = "", "", "", {}
         log = self._open_log(n, message)
         self.last = {"n": n, "user": message, "steps": []}
-
-        def record(m: Member, step: str, text: str) -> None:
-            self.last["steps"].append((m.name, step, text))
-            self._log(log, f"{m.name} · {step}", text)
+        self._turn_log = log
+        record = self._record
 
         # A member that was out last turn is checked first, so the other one
         # knows from the start whether it works alone this time.
@@ -591,6 +653,11 @@ class Pair:
     def _final_text(self, m: Member) -> str:
         return self._last_text.get(m.key, "")
 
+    def _record(self, m: Member, step: str, text: str) -> None:
+        self.last.setdefault("steps", []).append((m.name, step, text))
+        if self._turn_log is not None:
+            self._log(self._turn_log, f"{m.name} · {step}", text)
+
     # ----------------------------------------------------- implementation
 
     def _implement(self, result: TurnResult, doer: Member, checker: Member | None, plan: str, message: str) -> None:
@@ -626,6 +693,59 @@ class Pair:
         report = reviewed.final_text.strip()
         result.answer += ("\n\n---\n\n**Implementation** (" + result.impl_status + ")\n\n" + report) if report \
             else f"\n\n---\n\n**Implementation:** {result.impl_status}"
+        self._debrief(result, report or result.impl_status, message)
+
+    # ------------------------------------------------------------ results
+
+    def _debrief(self, result: TurnResult, report: str, message: str) -> None:
+        """After the work, both members look at the results themselves and each
+        gives its own reading; the chair sums up both for the user."""
+        who = [m for m in self.members if not m.out]
+        if not who:
+            return
+        solo = len(who) == 1
+        self.notice("pair: both looking at the results" if not solo else f"pair: {who[0].name} looks at the results")
+
+        # They may run checks (tests, ffprobe, metric scripts): the role's access, not read-only.
+        access = config_mod.effective_access(self.lead.access, self.opts.access)
+
+        def analyze(m: Member) -> bool:
+            return self._ask(m, ANALYZE.format(report=report, message=_quote(message)),
+                             system=self._system(m, solo=solo), access=access)
+
+        live = self._parallel(who, analyze)
+        for m in live:
+            m.analysis, m.meta = split_meta(self._final_text(m), {"discuss"})
+            self._record(m, "results", m.analysis)
+        if not live:
+            return
+        text = None
+        if len(live) == 2 and any(flag(m.meta, "discuss", True) for m in live):
+            self.notice("pair: reading each other's view of the results")
+
+            def cross(m: Member) -> bool:
+                other = self._other(m)
+                return self._ask(m, ANALYSIS_REVIEW.format(other=other.name, analysis=other.analysis),
+                                 system=self._system(m, solo=False))
+
+            crossed = self._parallel(live, cross)
+            for m in crossed:
+                m.review = self._final_text(m).strip()
+                self._record(m, "results review", m.review)
+            for writer in [m for m in (self.a, self.b) if m in crossed] or live:
+                other = self._other(writer)
+                if self._ask(writer, DEBRIEF.format(other=other.name, review=other.review or other.analysis,
+                                                    message=_quote(message)),
+                             system=self._system(writer, solo=False)):
+                    text = self._final_text(writer).strip()
+                    self._record(writer, "results, joint", text)
+                    break
+        if text is None:  # one reading, nothing to argue about, or no joint summary: show each
+            text = live[0].analysis if len(live) == 1 else \
+                "\n\n".join(f"### {m.name}\n\n{m.analysis}" for m in live)
+        result.results = text
+        result.answer += "\n\n---\n\n**Results**\n\n" + text
+        self.on_answer(text)
 
     # ------------------------------------------------------------- finish
 
