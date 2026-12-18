@@ -65,6 +65,7 @@ HELP = """Talk to the receptionist; it answers or hands work to the team.
   /role <name>     send the next messages straight to lead, mid or simple (/role auto: receptionist)
   /access <level>  ceiling for this chat: read-only, workspace-write, full (/access default: from config)
   /details         the lead pair's whole discussion of the last message
+  /solo <message>  send this message only to the pair's chair: no discussion, no review
   /clear           start a fresh conversation
   /help            this help
   /exit            leave (or Ctrl+D)
@@ -290,6 +291,13 @@ class Chat:
             self._quota()
         elif cmd == "/details":
             self._details()
+        elif cmd == "/solo":
+            if not self.pair:
+                self._notice("the lead is not a pair: messages already go to one agent")
+            elif not arg:
+                self._notice("usage: /solo <message>")
+            else:
+                self._pair_turn(arg, user=line, solo=True)
         elif cmd == "/role":
             if arg in ("", "auto"):
                 self.state.forced_role = None
@@ -391,11 +399,11 @@ class Chat:
             self._say(display.markdown(text, self.out))
         self._say("")
 
-    def _pair_turn(self, message: str, *, user: str) -> None:
+    def _pair_turn(self, message: str, *, user: str, solo: bool = False) -> None:
         opts = orchestrator.RunOptions(**{**self.opts.__dict__, "access": self.state.access})
         self.pair.opts = opts
         try:
-            result = self.pair.turn(message)
+            result = self.pair.solo(message) if solo else self.pair.turn(message)
         except KeyboardInterrupt:
             self._notice("stopped the pair")
             self._remember(f"user: {user}\nlead pair: stopped by the user")

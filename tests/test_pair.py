@@ -181,6 +181,41 @@ class PairTests(unittest.TestCase):
         self.assertIn("unavailable", result.answer)
 
 
+class SoloTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.workdir = Path(self.tmp.name)
+        self.cfg = config.parse(tomllib.loads(CFG), path=self.workdir / "agent-hopper.toml")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self, a, b):
+        opts = orchestrator.RunOptions(workdir=self.workdir, poll_interval=30, track=False)
+        return Pair(self.cfg, {"a": a, "b": b}, opts)
+
+    def test_only_the_chair_does_it_and_the_partner_hears_later(self):
+        a = FakeProvider("a", [[init("a1"), done("Renamed it; tests pass.", session="a1")]])
+        b = FakeProvider("b", [reply("Fine.", {"discuss": False}, "b1")])
+        pair = self.make(a, b)
+        result = pair.solo("foo'yu bar olarak yeniden adlandır")
+        self.assertEqual(result.answer, "Renamed it; tests pass.")
+        self.assertEqual((len(a.requests), len(b.requests)), (1, 0))  # no discussion, no review
+        self.assertEqual(a.requests[0].access, "workspace-write")  # it may do the work right away
+        self.assertIn("to you alone", a.requests[0].prompt)
+        a.scripts.append(reply("Next: docs.", {"discuss": False}, "a1"))
+        pair.turn("şimdi ne yapalım?")
+        self.assertIn("Renamed it; tests pass.", b.requests[0].prompt)  # the partner catches up
+        self.assertEqual(a.requests[1].resume, "a1")
+
+    def test_the_partner_takes_it_when_the_chair_is_out(self):
+        a = FakeProvider("a", [], quotas=[report(blocked=True, provider="a")])
+        b = FakeProvider("b", [[init("b1"), done("Done by B.", session="b1")]])
+        result = self.make(a, b).solo("x")
+        self.assertEqual(result.answer, "Done by B.")
+        self.assertEqual(result.members, ["b huge"])
+
+
 class ChatPairTests(unittest.TestCase):
     def test_messages_go_to_the_pair(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -195,6 +230,10 @@ class ChatPairTests(unittest.TestCase):
             self.assertIn("Merhaba!", out.getvalue())
             chat.handle("/details")
             self.assertIn("Selam!", out.getvalue())
+            a.scripts.append([init("a1"), done("Tek başıma yaptım.", session="a1")])
+            chat.handle("/solo şunu yap")
+            self.assertIn("Tek başıma yaptım.", out.getvalue())
+            self.assertEqual(len(b.requests), 1)  # the partner did not take part
 
 
 class ConfigTests(unittest.TestCase):

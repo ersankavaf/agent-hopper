@@ -71,6 +71,12 @@ Sohbet ya da basit bir soru tartışmaya gerek görmez: 2. ve 3. adımlar atlan�
 - Uygulama sırasında başkanın kotası biterse işi partner devralır. O zaman işi inceleyecek kimse
   kalmaz; sonuç "incelenmedi" olarak bildirilir, partner kendi işini onaylamaz.
 
+**Tek model, düşük maliyet: `/solo <mesaj>`.** Mesaj sadece başkana (ör. Opus) gider:
+tartışma, kontrol ve sonuç yorumu yapılmaz, normal bir agent'a iş vermek gibidir. Başkan mesajı
+kendi oturumunda işler, yani önceki konuşmayı bilir; iş gerekiyorsa doğrudan yapar. Partner bu
+mesajı ve sonucunu bir sonraki normal mesajda özet olarak alır. Başkanın kotası bitmişse mesajı
+partner alır.
+
 Sohbette `/details`, son mesajın bütün tartışmasını gösterir: iki öneri ve iki eleştiri. Hepsi
 `.agent-hopper/logs/*-pair-*.log` dosyalarına da yazılır. `/clear` iki modele de yeni oturum açar,
 `agent-hopper -c` ise kaldığın yerden devam eder. `agent-hopper run --role lead "..."` aynı süreci

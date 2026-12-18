@@ -35,6 +35,10 @@ member B is the partner. A member whose agents are all out of quota sits the
 turn out, and the other one works alone (no review). When it is back, it gets
 what happened while it was away, so the two stay in step.
 
+`/solo <message>` in the chat (Pair.solo) skips all of this: only the chair
+gets the message, in its own session, and does the work directly, without
+review. The partner is told about it next turn.
+
 State is kept per project in .agent-hopper/pair/: each member's session and
 the last turn it has seen (state.json), and every turn's request and outcome
 (turns.jsonl). Each turn's full discussion goes to .agent-hopper/logs/.
@@ -77,6 +81,19 @@ winning. Answer the user in the language they write in."""
 SOLO_SYSTEM = """You are the lead engineer of the user's project. agent-hopper runs you. You \
 normally work as a pair with {other}, but it is out of quota right now, so you decide alone. \
 Answer the user in the language they write in."""
+
+DIRECT_SYSTEM = """You are the lead engineer of the user's project. agent-hopper runs you. You normally \
+work as a pair with {other}, but the user sent this message to you alone: no discussion with your \
+partner and no review. Answer the user in the language they write in."""
+
+DIRECT = """{context}# The user's message (to you alone)
+
+{message}
+
+Handle it directly. Answer, or, if the user asks for work, do it yourself now: change files and run \
+commands, tests and tools as needed, then check the result. If you did work, end with a short report: \
+what you changed, the commands you ran with the key lines of their output, and the files it produced.
+"""
 
 PROPOSE = """{context}# The user's message
 
@@ -627,6 +644,32 @@ class Pair:
         # Neither could write the joint answer: show both positions.
         answer = "\n\n".join(f"### {m.name}\n\n{m.review or m.proposal}" for m in live)
         return self._finish(n, message, TurnResult(answer, [m.name for m in live], log=log), took_part=live)
+
+    def solo(self, message: str) -> TurnResult:
+        """`/solo`: only the chair gets the message and handles it directly
+        (works if asked), with no discussion and no review. If the chair is
+        out of quota, the partner does. The other member is told next turn."""
+        turns = self.store.turns()
+        n = (turns[-1]["n"] if turns else 0) + 1
+        log = self._open_log(n, message)
+        self.last = {"n": n, "user": message, "steps": []}
+        self._turn_log = log
+        access = config_mod.effective_access(self.lead.access, self.opts.access)
+        for m in (self.a, self.b):
+            if m is self.b:
+                self.notice(f"pair: {self.a.name} is out ({self.a.out}); {m.name} takes this message")
+            else:
+                self.notice(f"solo: only {m.name}")
+            if self._ask(m, DIRECT.format(context=self._context(m, turns, fresh=False), message=message),
+                         fresh_prompt=DIRECT.format(context=self._context(m, turns, fresh=True), message=message),
+                         system=DIRECT_SYSTEM.format(other=self._other(m).name), access=access):
+                m.out = None
+                text = self._final_text(m).strip() or "(no answer)"
+                self._record(m, "solo", text)
+                return self._finish(n, message, TurnResult(text, [m.name], solo=True, log=log), took_part=[m])
+            if m.out != "out of quota":  # a real failure: another agent would not help
+                break
+        return self._nobody(n, message, log)
 
     def _nobody(self, n: int, message: str, log: Path) -> TurnResult:
         answer = "Both members of the pair are unavailable: " + "; ".join(
