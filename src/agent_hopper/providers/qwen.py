@@ -210,7 +210,7 @@ class QwenProvider(Provider):
                              cwd=request.workdir, timeout=request.timeout)
 
     def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None,
-                            resume=None, session_id=None):
+                            resume=None, session_id=None, access=None, hooks=None):
         from .base import InteractiveCommand
         return InteractiveCommand(interactive_argv(instructions=instructions, mcp_servers=mcp_servers,
                                                    model=model), {})

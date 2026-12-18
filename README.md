@@ -30,8 +30,8 @@ Kurmadan denemek için: `PYTHONPATH=src python3 -m agent_hopper ...`
 
 ## Lead çifti: iki model birlikte düşünür
 
-[examples/pair.toml](examples/pair.toml). Resepsiyonist yok, ara katman yok: `agent-hopper` yazınca
-doğrudan lead'le konuşursun. Lead'e bir `partner` verince lead iki modelden oluşur:
+[examples/pair.toml](examples/pair.toml). Resepsiyonist yok, ara katman yok. Lead'e bir `partner`
+verince lead iki modelden oluşur:
 
 ```toml
 [roles.lead]
@@ -41,7 +41,38 @@ effort = "high"
 partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
 ```
 
-Her mesajın iki modele aynı anda gider:
+### Lead'in kendi CLI'ında (`agent-hopper`)
+
+`agent-hopper` yazınca lead'in **kendi CLI'ı** açılır (Opus için Claude Code). Doğrudan Opus'la,
+Claude Code'un bütün arayüzüyle konuşursun; partner arka planda çalışır:
+
+- **Mesajların partnere de gider.** Claude Code'un mesaj kancası (UserPromptSubmit) her mesajını
+  Opus görmeden önce partnere de verir. Partner o anda kendi başına araştırmaya başlar, Opus da
+  kendi araştırmasını yapar.
+- **Opus partnerle araçlar üzerinden konuşur:**
+  - `partner_proposal`: partnerin bağımsız önerisini okur.
+  - `partner_discuss`: kendi önerisini ve karşı önerinin eleştirisini gönderir, cevabı alır.
+  - `partner_check`: işten sonra partner sonucu kendisi kontrol eder (çıktılar, testler, metrikler)
+    ve sonuçları kendisi yorumlar.
+- **Sana ortak cevap gelir:** öneri, alternatifler, farklı düşündükleri yer. İşi Opus Claude
+  Code'da yapar.
+- **`solo: ...`** ile başlayan mesaj sadece Opus'ta kalır. Claude Code'da `/` kendi komutları için
+  kullanıldığı için `/solo` yerine bu ön ek kullanılır.
+- **Opus'un cevapları kaydedilir.** Claude Code'un durma kancası (Stop), Opus'un her cevabını
+  kaydeder. Partner, katılmadığı mesajları (ör. `solo:`) sonra okur.
+- **`agent-hopper -c`** aynı konuşmayı açar. Hem Opus hem partner kendi oturumlarıyla devam eder.
+- **Kota:**
+  - Partnerin kotası biterse araçlar bunu söyler, Opus tek başına devam eder.
+  - Opus'un kotası biterse Claude Code durur. `agent-hopper -c` yazdığında bu sefer **partnerin
+    CLI'ı** (Codex) lead olarak açılır. Partner olarak kullandığı oturumla açıldığı için bütün
+    tartışmaları bilir.
+  - Opus'un kotası geri gelince `agent-hopper -c` yine Opus'u açar. Opus yokken olanların özetini alır.
+- **Codex de kendi kancalarıyla çalışır.** Kancalar sadece o oturum için verildiğinden Codex,
+  kanca güveni atlandı diye bir uyarı gösterir.
+
+### agent-hopper'ın kendi sohbeti (`agent-hopper chat`)
+
+Aynı çift, agent-hopper'ın basit sohbetinde de çalışır. Burada her mesajın iki modele aynı anda gider:
 
 1. **Önce kendi başlarına:** İkisi paralel araştırır ve kendi önerisini yazar. Bu adımda dosya
    değiştirmezler, birbirlerinin önerisini de görmezler.
@@ -77,7 +108,7 @@ kendi oturumunda işler, yani önceki konuşmayı bilir; iş gerekiyorsa doğrud
 mesajı ve sonucunu bir sonraki normal mesajda özet olarak alır. Başkanın kotası bitmişse mesajı
 partner alır.
 
-Sohbette `/details`, son mesajın bütün tartışmasını gösterir: iki öneri ve iki eleştiri. Hepsi
+Bu sohbette `/details`, son mesajın bütün tartışmasını gösterir: iki öneri ve iki eleştiri. Hepsi
 `.agent-hopper/logs/*-pair-*.log` dosyalarına da yazılır. `/clear` iki modele de yeni oturum açar,
 `agent-hopper -c` ise kaldığın yerden devam eder. `agent-hopper run --role lead "..."` aynı süreci
 tek seferlik çalıştırır.

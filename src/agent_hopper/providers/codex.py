@@ -116,8 +116,17 @@ def mcp_flags(servers) -> list[str]:
     return args
 
 
+# access -> flags for the interactive CLI (a lead working with the user).
+_INTERACTIVE_ACCESS = {
+    "read-only": ["--sandbox", "read-only"],
+    "workspace-write": ["--sandbox", "workspace-write"],
+    "full": ["--sandbox", "danger-full-access", "--ask-for-approval", "never"],
+}
+
+
 def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None,
-                     status=None, resume: str | None = None) -> list[str]:
+                     status=None, resume: str | None = None, access: str | None = None,
+                     hooks: dict[str, str] | None = None) -> list[str]:
     args = ["codex", "resume"] if resume else ["codex"]
     if status is not None:
         # Codex's custom status line (experimental): the footer is drawn from an MCP
@@ -130,8 +139,14 @@ def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effor
     if effort:
         args += ["-c", f'model_reasoning_effort="{effort}"']
     args += ["-c", f"developer_instructions={_toml_str(instructions)}", *mcp_flags(mcp_servers)]
+    if hooks:
+        # Hooks for this session only. Codex runs hooks from config only once the user
+        # has trusted them; these are agent-hopper's own, so trust is skipped for this run.
+        for event, command in hooks.items():
+            args += ["-c", f"hooks.{event}=[{{ hooks = [{{ type = \"command\", command = {_toml_str(command)} }}] }}]"]
+        args += ["--dangerously-bypass-hook-trust"]
     # The receptionist talks and dispatches; its sandbox keeps it from changing the project.
-    args += ["--sandbox", "read-only"]
+    args += _INTERACTIVE_ACCESS[access] if access is not None else ["--sandbox", "read-only"]
     if resume:  # `codex resume [OPTIONS] <id>`; "--last" picks this folder's latest
         args += ["--last"] if resume == "last" else [resume]
     return args
@@ -271,11 +286,14 @@ class CodexProvider(Provider):
     status_line = "mcp"
     can_resume_interactive = True
 
+    supports_lead_cli = True
+
     def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None,
-                            resume=None, session_id=None):
+                            resume=None, session_id=None, access=None, hooks=None):
         from .base import InteractiveCommand
         return InteractiveCommand(interactive_argv(instructions=instructions, mcp_servers=mcp_servers,
-                                                   model=model, effort=effort, status=status, resume=resume), {})
+                                                   model=model, effort=effort, status=status, resume=resume,
+                                                   access=access, hooks=hooks), {})
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
         if not self.is_installed():

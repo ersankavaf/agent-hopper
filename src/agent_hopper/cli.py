@@ -547,6 +547,19 @@ def build_parser() -> argparse.ArgumentParser:
     mr.add_argument("--statusline", action="store_true")
     mr.set_defaults(func=cmd_mcp_receptionist)
 
+    mp = sub.add_parser("mcp-pair")  # started by a lead pair's CLI; hidden by the metavar
+    mp.add_argument("--cwd", required=True)
+    mp.add_argument("--front", choices=["a", "b"], required=True)
+    mp.add_argument("--max-access", choices=list(run_mod.ACCESS_LEVELS))
+    mp.add_argument("--statusline", action="store_true")
+    mp.set_defaults(func=cmd_mcp_pair)
+
+    ph = sub.add_parser("pair-hook")  # run by a lead pair's CLI on its hooks; hidden by the metavar
+    ph.add_argument("event", choices=["prompt", "stop"])
+    ph.add_argument("--cwd", required=True)
+    ph.add_argument("--front", choices=["a", "b"], required=True)
+    ph.set_defaults(func=cmd_pair_hook)
+
     sl = sub.add_parser("statusline")  # run by the receptionist CLI's status line; hidden by the metavar
     sl.add_argument("--cwd")
     sl.set_defaults(func=cmd_statusline)
@@ -596,8 +609,9 @@ def cmd_reception(args: argparse.Namespace) -> int:
     rec = cfg.roles.get("receptionist")
     if rec is None:
         lead = cfg.roles.get("lead")
-        if not (lead and lead.partner):  # a pair's chat says so itself
-            display.notice("no receptionist in the config; using agent-hopper's own chat (messages go to lead)")
+        if lead and lead.partner:  # a lead pair: the lead's own CLI, the partner in the background
+            return cmd_pair_front(args, cfg)
+        display.notice("no receptionist in the config; using agent-hopper's own chat (messages go to lead)")
         return cmd_chat(args)
     try:
         provider = registry.get(rec.primary.provider)()
@@ -645,6 +659,107 @@ def cmd_reception(args: argparse.Namespace) -> int:
     os.chdir(workdir)
     os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})  # the CLI takes over the terminal
     return 0  # not reached
+
+
+def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config) -> int:
+    """Plain `agent-hopper` with a lead pair: open the lead's own CLI (the
+    chair's, or the partner's if the chair is out of quota), with hooks that
+    send every message to the partner too, and the partner as tools."""
+    import shutil
+    import uuid
+    from . import front as front_mod
+    from . import pair as pair_mod
+
+    workdir = Path(getattr(args, "cwd", None) or ".").resolve()
+    providers = orchestrator.load_providers(cfg, display.warning)
+    opts = orchestrator.RunOptions(workdir=workdir, access=getattr(args, "access", None))
+    pair = pair_mod.Pair(cfg, providers, opts)
+    continuing = getattr(args, "continue_", False)
+    if not continuing:  # a new conversation: new sessions for both
+        pair.reset()
+        shutil.rmtree(workdir / front_mod.INBOX, ignore_errors=True)
+    picked = front_mod.pick_front(pair)
+    if picked is None:
+        display.error("both members of the pair are out of quota (agent-hopper quota shows when they reset)")
+        return EXIT_QUOTA
+    member, spec = picked
+    provider = providers.get(spec.provider)
+    if provider is None or not provider.supports_lead_cli or not provider.is_installed():
+        display.notice(f"{spec.provider} cannot be the lead's CLI here; using agent-hopper's own chat")
+        return cmd_chat(args)
+
+    resume = session_id = None
+    if continuing and member.session and member.spec == spec:
+        resume = member.session
+    elif provider.name == "claude":
+        session_id = str(uuid.uuid4())  # known now, so the partner and `agent-hopper -c` can reopen it
+    catch_up = ""
+    if continuing:
+        turns = pair.store.turns()
+        catch_up = pair.context(member, turns, fresh=resume is None)
+    member.spec, member.session, member.out = spec, resume or session_id, None
+    if turns_n := (pair.store.turns() or [{"n": 0}])[-1]["n"]:
+        member.seen = turns_n
+    pair.save_member(member)
+
+    partner = pair.other(member)
+    if member is pair.b:
+        display.notice(f"{pair.a.chain.primary.describe()} is out of quota: {spec.describe()} leads this session, "
+                       f"and {pair.a.name} rejoins when its quota is back")
+    access = config_mod.effective_access(cfg.roles["lead"].access, getattr(args, "access", None))
+    hooks = front_mod.write_hooks(workdir, cfg.path, member.key)
+    kind = None if getattr(args, "no_status", False) else provider.status_line
+    server = front_mod.server_spec(cfg.path, workdir, member.key, getattr(args, "access", None),
+                                   statusline=kind == "mcp")
+    status = StatusLine(command=_statusline_command(cfg.path, workdir), mcp_server=server.name,
+                        mcp_tool="statusline") if kind else None
+    command = provider.interactive_command(
+        instructions=front_mod.instructions(pair, member, hooks=True, catch_up=catch_up),
+        mcp_servers=[server], model=spec.model, effort=spec.effort, status=status, resume=resume,
+        session_id=session_id, access=access, hooks=hooks)
+    if command is None:
+        display.notice(f"{provider.display_name} cannot take instructions and tools; using agent-hopper's own chat")
+        return cmd_chat(args)
+    if not getattr(args, "quiet", False):
+        display.team_banner(cfg, sys.stderr, subtitle=f"lead in {provider.display_name}, "
+                                                      f"{partner.chain.primary.describe()} as partner",
+                            footer="every message also goes to the partner · \"solo: ...\" keeps it with the lead"
+                                   + ("   ·   continued" if continuing else "   ·   continue later: agent-hopper -c"))
+    os.chdir(workdir)
+    os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})
+    return 0  # not reached
+
+
+def cmd_pair_hook(args: argparse.Namespace) -> int:
+    """Run by the lead's CLI on its hooks. Never fails the CLI: on any error it
+    prints nothing useful and exits 0."""
+    from . import front as front_mod
+    from . import pair as pair_mod
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        cfg = config_mod.load(args.config)
+        opts = orchestrator.RunOptions(workdir=Path(args.cwd).resolve())
+        pair = pair_mod.Pair(cfg, {}, opts)
+        out = (front_mod.on_prompt(pair, args.front, payload) if args.event == "prompt"
+               else front_mod.on_stop(pair, payload))
+    except Exception as exc:  # noqa: BLE001
+        print(f"agent-hopper pair-hook: {exc}", file=sys.stderr)
+        return 0
+    if out:
+        print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_mcp_pair(args: argparse.Namespace) -> int:
+    from . import front as front_mod
+    cfg = _load_config(args)
+    if cfg is None:
+        print("agent-hopper mcp-pair: no config", file=sys.stderr)
+        return 2
+    opts = orchestrator.RunOptions(workdir=Path(args.cwd).resolve(), access=args.max_access)
+    _exit_on_signals()
+    front_mod.Desk(cfg, opts, args.front, statusline=args.statusline).serve()
+    return 0
 
 
 def cmd_mcp_receptionist(args: argparse.Namespace) -> int:

@@ -46,15 +46,18 @@ the last turn it has seen (state.json), and every turn's request and outcome
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import fcntl
 import json
 import os
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import config as config_mod
 from . import orchestrator
@@ -365,11 +368,52 @@ class PairStore:
         except (OSError, ValueError):
             return {}
 
+    @contextlib.contextmanager
+    def lock(self) -> Iterator[None]:
+        """Several processes write here when the lead works in its own CLI (its
+        hooks and the pair's MCP server), so every change is made under a lock."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        with open(self.dir / ".lock", "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
     def save_state(self, data: dict[str, Any]) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.state_path.with_name(f".state.{os.getpid()}.tmp")
+        tmp = self.state_path.with_name(f".state.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, self.state_path)
+
+    def save_member(self, key: str, entry: dict[str, Any]) -> None:
+        """Change one member's entry, keeping what other processes wrote for the other."""
+        with self.lock():
+            state = self.load_state()
+            state[key] = entry
+            self.save_state(state)
+
+    def new_turn(self, turn: dict[str, Any]) -> int:
+        """Append a turn numbered after the last one; returns its number."""
+        with self.lock():
+            turns = self.turns()
+            turn = {**turn, "n": (turns[-1]["n"] if turns else 0) + 1}
+            self.add_turn(turn)
+            return turn["n"]
+
+    def update_turn(self, n: int, **fields: Any) -> None:
+        with self.lock():
+            turns = self.turns()
+            for t in turns:
+                if t.get("n") == n:
+                    for key, value in fields.items():
+                        if isinstance(value, list):
+                            t[key] = [*t.get(key, []), *value]
+                        else:
+                            t[key] = value
+            tmp = self.turns_path.with_name(f".turns.{os.getpid()}.tmp")
+            tmp.write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in turns), encoding="utf-8")
+            os.replace(tmp, self.turns_path)
 
     def turns(self) -> list[dict[str, Any]]:
         try:
@@ -447,9 +491,15 @@ class Pair:
             m.seen = int(saved.get("seen") or 0)
             m.out = saved.get("out")
 
+    @staticmethod
+    def _entry(m: Member) -> dict[str, Any]:
+        return {"agent": m.spec.describe() if m.spec else None, "session": m.session, "seen": m.seen, "out": m.out}
+
     def _save(self) -> None:
-        self.store.save_state({m.key: {"agent": m.spec.describe() if m.spec else None, "session": m.session,
-                                       "seen": m.seen, "out": m.out} for m in self.members})
+        self.store.save_state({m.key: self._entry(m) for m in self.members})
+
+    def save_member(self, m: Member) -> None:
+        self.store.save_member(m.key, self._entry(m))
 
     def reset(self) -> None:
         """Start a fresh conversation: new sessions, no history."""
@@ -461,8 +511,15 @@ class Pair:
 
     @staticmethod
     def _outcome(turn: dict[str, Any]) -> str:
-        parts = [f"## Turn {turn['n']}", "", f"**User:** {turn['user'][:1500]}", "",
-                 f"**The pair's answer** ({', '.join(turn.get('members') or [])}):", "", turn["answer"][:2500]]
+        parts = [f"## Turn {turn['n']}", "", f"**User:** {turn['user'][:1500]}"]
+        if turn.get("solo"):
+            parts[-1] += " _(sent to the lead alone)_"
+        if turn.get("notes"):  # what the lead told its partner, or left for it
+            parts += ["", "**The lead's notes:**", "", "\n\n".join(n[:1200] for n in turn["notes"][-3:])]
+        if turn.get("answer"):
+            who = turn.get("front") or ", ".join(turn.get("members") or [])
+            parts += ["", f"**The answer** ({who}):" if turn.get("front") else
+                      f"**The pair's answer** ({who}):", "", turn["answer"][:2500]]
         if turn.get("impl"):
             parts += ["", f"**Implementation:** {turn['impl'][:1500]}"]
         return "\n".join(parts)
@@ -533,18 +590,41 @@ class Pair:
 
     def _available(self, m: Member) -> bool:
         """Whether any agent of the member's chain has quota now (free check)."""
+        return any(self.spec_available(spec) for spec in [m.chain.primary, *m.chain.fallbacks])
+
+    def spec_available(self, spec: AgentSpec) -> bool:
         from .handover import OK, decide
-        for spec in [m.chain.primary, *m.chain.fallbacks]:
-            provider = self.providers.get(spec.provider)
-            if provider is None or not provider.can_run:
-                continue
-            try:
-                report = provider.read_quota(allow_spend=False)
-            except Exception:  # noqa: BLE001 - unknown quota: assume it can run
-                return True
-            if decide(report, self.cfg.handover).level == OK:
-                return True
-        return False
+        provider = self.providers.get(spec.provider)
+        if provider is None or not provider.can_run:
+            return False
+        try:
+            report = provider.read_quota(allow_spend=False)
+        except Exception:  # noqa: BLE001 - unknown quota: assume it can run
+            return True
+        return decide(report, self.cfg.handover).level == OK
+
+    # Used by the lead's own CLI (front.py), whose processes share this state.
+    def member(self, key: str) -> Member:
+        return self.a if key == "a" else self.b
+
+    def other(self, m: Member) -> Member:
+        return self._other(m)
+
+    def reload(self) -> None:
+        self._restore()
+
+    def available(self, m: Member) -> bool:
+        return self._available(m)
+
+    def ask(self, m: Member, prompt: str, *, system: str, fresh_prompt: str | None = None,
+            access: str = "read-only") -> bool:
+        return self._ask(m, prompt, fresh_prompt=fresh_prompt, system=system, access=access)
+
+    def context(self, m: Member, turns: list[dict[str, Any]], *, fresh: bool) -> str:
+        return self._context(m, turns, fresh=fresh)
+
+    def final_text(self, m: Member) -> str:
+        return self._final_text(m)
 
     def turn(self, message: str) -> TurnResult:
         turns = self.store.turns()

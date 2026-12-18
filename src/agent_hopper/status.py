@@ -33,7 +33,7 @@ KEEP_FINISHED = 12
 QUOTA_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-hopper" / "quota.json"
 QUOTA_REFRESH_S = 180
 
-ROLE_ICONS = {"receptionist": "💁", "lead": "🧠", "mid": "👷", "simple": "⚡"}
+ROLE_ICONS = {"receptionist": "💁", "lead": "🧠", "mid": "👷", "simple": "⚡", "partner": "🤝"}
 STATE_ICONS = {"running": "⏳", "done": "✅", "failed": "❌", "quota": "🛑", "stopped": "⏹️"}
 SHORT = {"antigravity": "agy"}
 

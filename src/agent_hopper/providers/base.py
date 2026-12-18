@@ -130,16 +130,27 @@ class Provider(ABC):
     # Whether interactive_command can reopen a conversation (`resume`).
     can_resume_interactive: bool = False
 
+    # Whether interactive_command can run commands on the user's messages
+    # (`hooks`: "UserPromptSubmit" and "Stop", like Claude Code's hooks) and
+    # open the CLI with an `access` level. A lead pair needs both to use the
+    # lead's own CLI.
+    supports_lead_cli = False
+
     def interactive_command(self, *, instructions: str, mcp_servers: list, model: str | None = None,
                             effort: str | None = None, status: StatusLine | None = None,
-                            resume: str | None = None, session_id: str | None = None) -> InteractiveCommand | None:
+                            resume: str | None = None, session_id: str | None = None,
+                            access: str | None = None, hooks: dict[str, str] | None = None
+                            ) -> InteractiveCommand | None:
         """The command that opens this provider's interactive CLI with extra
         `instructions` (appended to its system prompt) and `mcp_servers`, for
         the receptionist, and, when the CLI supports it (see status_line), the
         live `status`. resume: reopen that conversation (see
         can_resume_interactive). session_id: a new conversation's id, for CLIs
-        that let the caller choose it. None when the CLI cannot take
-        instructions and servers; agent-hopper then uses its own chat instead."""
+        that let the caller choose it. access: what the agent in the CLI may
+        do (None: the receptionist, which changes nothing). hooks: hook event
+        name -> path of an executable run on that event, for this session
+        only. None when the CLI cannot take instructions and servers;
+        agent-hopper then uses its own chat instead."""
         return None
 
     def list_models(self) -> list[ModelInfo] | None:

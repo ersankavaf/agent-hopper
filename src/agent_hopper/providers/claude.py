@@ -147,13 +147,15 @@ class ClaudeProvider(Provider):
     status_line = "command"
     can_resume_interactive = True
 
+    supports_lead_cli = True
+
     def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None,
-                            resume=None, session_id=None):
+                            resume=None, session_id=None, access=None, hooks=None):
         from .base import InteractiveCommand
         timeout = max((s.tool_timeout_s for s in mcp_servers), default=0)
         return InteractiveCommand(
             interactive_argv(instructions=instructions, mcp_servers=mcp_servers, model=model, effort=effort,
-                             status=status, resume=resume, session_id=session_id),
+                             status=status, resume=resume, session_id=session_id, access=access, hooks=hooks),
             {"MCP_TOOL_TIMEOUT": str(timeout * 1000)} if timeout else {})
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
@@ -242,16 +244,30 @@ def mcp_config_json(servers) -> str:
                                       for s in servers}})
 
 
+# access -> flags for the interactive CLI (a lead working with the user).
+_INTERACTIVE_ACCESS = {
+    "read-only": ["--disallowedTools", "Edit Write NotebookEdit Bash"],
+    "workspace-write": ["--permission-mode", "acceptEdits"],
+    "full": ["--dangerously-skip-permissions"],
+}
+
+
 def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None,
-                     status=None, resume: str | None = None, session_id: str | None = None) -> list[str]:
+                     status=None, resume: str | None = None, session_id: str | None = None,
+                     access: str | None = None, hooks: dict[str, str] | None = None) -> list[str]:
     args = ["claude"]
     if resume:
         args += ["--resume", resume]
     elif session_id:
         args += ["--session-id", session_id]
-    if status is not None:  # for this session only; the user's own settings files stay as they are
-        args += ["--settings", json.dumps({"statusLine": {"type": "command", "command": status.command,
-                                                          "refreshInterval": status.refresh_s}})]
+    settings: dict[str, Any] = {}  # for this session only; the user's own settings files stay as they are
+    if status is not None:
+        settings["statusLine"] = {"type": "command", "command": status.command, "refreshInterval": status.refresh_s}
+    if hooks:
+        settings["hooks"] = {event: [{"hooks": [{"type": "command", "command": command}]}]
+                             for event, command in hooks.items()}
+    if settings:
+        args += ["--settings", json.dumps(settings)]
     if model:
         args += ["--model", model]
     if effort:
@@ -260,6 +276,8 @@ def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effor
     if mcp_servers:
         args += ["--mcp-config", mcp_config_json(mcp_servers),
                  "--allowedTools", " ".join(f"mcp__{s.name}__{t}" for s in mcp_servers for t in s.tools)]
+    if access is not None:  # a lead: works in the project
+        return args + _INTERACTIVE_ACCESS[access]
     # The receptionist talks and dispatches; it does not change the project itself.
     return args + ["--disallowedTools", "Edit Write NotebookEdit Bash"]
 

@@ -260,6 +260,71 @@ Gerçek deneme (2026-12-18): Claude Haiku ve Codex Luna, ikisi de effort low.
 - "Sadece fikrinizi söyleyin" sorusu: Türkçe ortak cevap, iki alternatif ve iki soru geldi.
   Dosyaya dokunulmadı.
 
+## Lead çifti, lead'in kendi CLI'ında — uygulandı
+
+`front.py`. Resepsiyonist yoksa ve lead bir çiftse `agent-hopper` (`cmd_pair_front`), lead'in kendi
+CLI'ını açar. Ön yüz, kotası olan ilk üyedir (`pick_front`): önce başkan, o yoksa partner.
+
+Açılışta CLI'a verilenler:
+
+| Ne | Claude Code | Codex |
+|---|---|---|
+| Talimat (`LEAD_INSTRUCTIONS`) | `--append-system-prompt` | `-c developer_instructions` |
+| Partner araçları (`agent-hopper mcp-pair`) | `--mcp-config` | `-c mcp_servers.*` |
+| Kancalar | `--settings {"hooks": ...}` | `-c hooks.<Olay>=[...]` + `--dangerously-bypass-hook-trust` |
+| Rolün `access`'i | `acceptEdits` / `--dangerously-skip-permissions` | `--sandbox ...` (+ `-a never` for full) |
+
+- **Kanca betikleri:** Codex kanca komutunu argümansız bir dosya yolu olarak istiyor (argümanlı
+  komut hiç çalışmadı). O yüzden kancalar `.agent-hopper/pair/hooks/{prompt,stop}.sh` betikleridir
+  ve `agent-hopper pair-hook <olay>` komutunu çağırırlar.
+- **Codex'te kanca güveni:** Codex, config'ten gelen kancaları kullanıcı onlara güvenmeden
+  çalıştırmıyor. Proje içindeki `.codex/hooks.json` ise "güvenilir proje" ister, bu da kullanıcının
+  ayarlarına kalıcı yazmak demek. Oturuma özel `--dangerously-bypass-hook-trust` ile kalıcı hiçbir
+  şey yazılmıyor.
+
+Kancalar:
+
+- **UserPromptSubmit** (`on_prompt`):
+  - Mesajı yeni bir tur olarak kaydeder.
+  - Ön yüzün oturum kimliğini (`session_id`) günceller. Bu, `/clear` sonrasını da takip eder.
+  - Mesajı `.agent-hopper/pair/inbox/` klasörüne bırakır ve modele `additionalContext` notu ekler.
+  - `solo:` ile başlayan mesaj partnere gitmez.
+- **Stop** (`on_stop`): Son turun cevabını `last_assistant_message`'tan kaydeder. İki CLI da bu
+  alanı veriyor.
+
+MCP sunucusu (`Desk`):
+
+- **Gelen kutusu:** Kutuyu 0,3 sn'de bir okur ve her mesaj için partnerin bağımsız önerisini arka
+  planda başlatır. `partner_proposal` çağrıldığında da kutuya önce kendisi bakar, böylece hemen
+  sorulduğunda yarış olmaz.
+- **Partner adımları:** Partnerin oturumu tek olduğu için adımlar sırayla çalışır (kilit).
+- **İş tablosu:** Her adım iş tablosuna "partner" rolüyle yazılır, böylece status line'da görünür.
+- **İlerleme:** Lead beklerken partnerin son adımı MCP ilerleme bildirimi olarak gider.
+- **Erişim:** `partner_check` rolün `access`'iyle çalışır, böylece partner testleri ve kontrolleri
+  kendisi çalıştırabilir. Diğer adımlar salt okunurdur.
+- **Partner kotasızsa:** Araçlar "unavailable" der.
+
+Paylaşılan durum:
+
+- Kancalar, sunucu ve sohbet `.agent-hopper/pair/` klasörünü paylaşır.
+- `PairStore` artık dosya kilidiyle çalışır. `save_member` sadece bir üyenin kaydını değiştirir,
+  `new_turn` ve `update_turn` turları yönetir.
+- Partner, kaçırdığı turları (solo mesajlar, cevaplar, notlar) bir sonraki önerisinin başında okur.
+- Ön yüz değişirse (Claude'un kotası bitti), yeni ön yüz kaçırdıklarını talimatın sonunda alır.
+
+Gerçek deneme (2026-12-18), Haiku lead ve Luna partner:
+
+- **Komutun kendisi:** `agent-hopper`'ın ürettiği komut, `exec` yerine yakalanıp `-p` ile
+  çalıştırıldı.
+- **Akış:**
+  - Kanca mesajı kaydetti ve Luna arka planda önerisini yazdı.
+  - Haiku kendi araştırmasını yaptı, sonra `partner_proposal` ve `partner_discuss` çağırdı.
+  - Türkçe ortak cevap geldi, partnerin görüşü de içindeydi.
+  - Durma kancası cevabı kaydetti.
+- **`-c`:** Aynı Claude oturumunu `--resume` ile açtı.
+- **Denenmedi:** Codex'in lead CLI'ı olarak etkileşimli açılması. Kancalar ve `hooks.*` ayarı
+  `codex exec` ile doğrulandı.
+
 ## Kota dolunca devir (handover) — uygulandı
 
 `agent-hopper run` bir rolü config'ten çalıştırırken devir varsayılan olarak açık
