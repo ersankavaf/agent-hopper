@@ -235,7 +235,10 @@ def _summary(cfg: config_mod.Config) -> None:
         say(display.pad(display.role_tag(role.name, out), 17) + display.agent_text(role.primary, out))
         for fb in role.fallbacks:
             say(gray("   ↳ fallback  ") + display.agent_text(fb, out))
-        if role.critic:
+        if role.partner:
+            say(gray("   ⇄ partner   ") + display.agent_text(role.partner, out)
+                + gray("  (thinks every request through with the lead, reviews its work)"))
+        elif role.critic:
             say(gray(f"   {display.icon('critic', out)} critic   ") + display.agent_text(role.critic, out)
                 + gray(f"  (max {role.critic_rounds} rounds)"))
         if role.name in config_mod.ROLES_WITH_ACCESS:
@@ -402,6 +405,9 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
                       else f"routing to {chosen.role}: {chosen.reason}")
     if role_name not in cfg.roles:
         raise SystemExit(f"error: the config has no [roles.{role_name}]")
+    from . import pair as pair_mod
+    if role_name == "lead" and pair_mod.has_pair(cfg) and not args.from_handoff:
+        return _run_pair(cfg, task, providers, opts, args, on_notice, on_event)
     try:
         role, reviewed = orchestrator.run_role(cfg, role_name, task, providers=providers, opts=opts,
                                                on_event=on_event, on_notice=on_notice, prompt=prompt,
@@ -430,6 +436,40 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
     if chain.ok:
         return 0
     return EXIT_QUOTA if chain.out_of_quota else 1
+
+
+def _run_pair(cfg, task, providers, opts, args, on_notice, on_event) -> int:
+    """`run` with a lead pair: one turn of the pair's discussion (and the
+    implementation, when they agree and the task asks for a change)."""
+    from . import pair as pair_mod
+
+    def on_member_event(member, spec, event):
+        if args.json:
+            print(json.dumps({"member": spec.describe(), "event": event.to_dict()}), flush=True)
+        elif event.kind in (run_mod.TOOL_CALL, run_mod.ERROR):
+            display.event(event)
+
+    def on_answer(text):
+        if not args.json:
+            print(display.markdown(text, sys.stdout), flush=True)
+
+    pair = pair_mod.Pair(cfg, providers, opts, on_notice=on_notice, on_event=on_member_event,
+                         on_impl_event=on_event, on_answer=on_answer)
+    try:
+        result = pair.turn(task)
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        display.notice("cancelled")
+        return 130
+    if args.json:
+        print(json.dumps({"result": {"ok": result.ok, "answer": result.answer, "members": result.members,
+                                     "solo": result.solo, "implemented": result.implemented,
+                                     "implementation_ok": result.impl_ok, "log": str(result.log)}}), flush=True)
+    elif result.implemented:
+        display.finish(result.impl_status, bool(result.impl_ok))
+    if not result.ok:
+        return EXIT_QUOTA
+    return 0 if result.impl_ok is not False else 1
 
 
 def cmd_mcp_delegate(args: argparse.Namespace) -> int:
@@ -555,7 +595,9 @@ def cmd_reception(args: argparse.Namespace) -> int:
     workdir = Path(getattr(args, "cwd", None) or ".").resolve()
     rec = cfg.roles.get("receptionist")
     if rec is None:
-        display.notice("no receptionist in the config; using agent-hopper's own chat (messages go to lead)")
+        lead = cfg.roles.get("lead")
+        if not (lead and lead.partner):  # a pair's chat says so itself
+            display.notice("no receptionist in the config; using agent-hopper's own chat (messages go to lead)")
         return cmd_chat(args)
     try:
         provider = registry.get(rec.primary.provider)()

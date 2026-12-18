@@ -1,0 +1,30 @@
+# Lead pair: you talk to the lead, and every message goes to two models at once.
+# Claude Opus and GPT-6.3 Astra each research and propose on their own, read
+# each other's proposal, then agree and answer you together: the recommendation,
+# the alternatives, and where they still differ. When you asked for a change and
+# they agree, Opus implements it and Astra reviews the work. If one of them runs
+# out of quota, the other carries on alone and the first catches up when it is back.
+#
+# Copy it next to your project as agent-hopper.toml, check it with
+# `agent-hopper config check`, then just run `agent-hopper`.
+version = 1
+
+[providers.claude]
+enabled = true
+
+[providers.codex]
+enabled = true
+
+[handover]
+wrap_up_remaining = "5%"
+switch_remaining = "3%"
+windows = ["five_hour", "weekly"]
+
+[roles.lead]
+provider = "claude"          # the chair: writes the joint answer and implements
+model = "opus"
+effort = "high"
+partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+critic_rounds = 2            # how many times the partner may send the work back
+# access = "full"            # let the implementation run commands (tests, scripts); without it
+                             # Claude edits files but runs no shell (Codex runs it sandboxed)

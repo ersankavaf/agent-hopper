@@ -276,13 +276,16 @@ def build(cfg: Config, workdir: Path, *, live: dict[str, list[dict[str, Any]]] |
     team = [Seg("🐇 agent-hopper", "brand", True)]
     for name, role in cfg.roles.items():
         team += [gray("  "), Seg(f"{ROLE_ICONS.get(name, '•')} ", None), Seg(_model(role.primary), role.primary.provider)]
+        if role.partner:
+            team += [gray("⇄"), Seg(_model(role.partner), role.partner.provider)]
     status.lines.append(team)
 
     # 2. quota of every provider the team uses
     cached, live = load_quota(quota_path), live or {}
     warn_at = 1 - cfg.handover.wrap_up_remaining
     used_providers = list(dict.fromkeys(s.provider for r in cfg.roles.values()
-                                        for s in [r.primary, *r.fallbacks, *([r.critic] if r.critic else [])]))
+                                        for s in [r.primary, *r.fallbacks, *([r.critic] if r.critic else []),
+                                                  *([r.partner] if r.partner else [])]))
     quota = [Seg("📊", None)]
     for name in used_providers:
         entry = cached.get(name) or {}

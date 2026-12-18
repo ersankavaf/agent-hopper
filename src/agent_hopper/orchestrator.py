@@ -65,7 +65,8 @@ def prepare_role(cfg: Config, role_name: str, opts: RunOptions) -> RoleConfig:
 
 def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Provider], opts: RunOptions,
              on_event: EventHook, on_notice: Notice, prompt: str | None = None,
-             resume: "Resume | str | None" = None) -> tuple[RoleConfig, ReviewedResult]:
+             resume: "Resume | str | None" = None,
+             critic_resume: str | None = None) -> tuple[RoleConfig, ReviewedResult]:
     """Run `task` with the role's chain. `prompt` is what the first agent gets
     (default: the task); `resume` continues a session: (agent, session id) or
     the primary agent's session id."""
@@ -98,7 +99,8 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
                             mcp_servers=servers, on_event=on_event, on_notice=on_notice,
                             on_session=on_session)
     try:
-        reviewed = runner.run(task, prompt=prompt, resume=resume, review=opts.review)
+        reviewed = runner.run(task, prompt=prompt, resume=resume, review=opts.review,
+                              critic_resume=critic_resume)
     except BaseException:
         if job is not None:
             job.finish("stopped")

@@ -6,7 +6,10 @@ self-contained task and hands it to lead, mid or simple, whose work streams
 into the chat. The receptionist keeps its own session, so it remembers the
 conversation; a follow-up to an earlier job can continue that agent's session.
 
-Slash commands: /help /team /quota /role /access /clear /exit.
+When the lead is a pair (`partner` under [roles.lead]) and there is no
+receptionist, every message goes straight to the pair (see pair.py).
+
+Slash commands: /help /team /quota /role /access /details /clear /exit.
 Ctrl+C stops the current job (not the chat); Ctrl+D or /exit leaves.
 """
 
@@ -20,6 +23,8 @@ from typing import Any, Callable, TextIO
 
 from . import config as config_mod
 from . import display, orchestrator
+from . import pair as pair_mod
+from . import run as run_mod
 from .config import Config
 from .handover import HandoverRunner, Resume
 from .providers.base import Provider
@@ -59,6 +64,7 @@ HELP = """Talk to the receptionist; it answers or hands work to the team.
   /quota           show remaining quota for every provider
   /role <name>     send the next messages straight to lead, mid or simple (/role auto: receptionist)
   /access <level>  ceiling for this chat: read-only, workspace-write, full (/access default: from config)
+  /details         the lead pair's whole discussion of the last message
   /clear           start a fresh conversation
   /help            this help
   /exit            leave (or Ctrl+D)
@@ -126,6 +132,9 @@ class Chat:
         self.state = ChatState(access=opts.access)
         self.roles = [r for r in WORK_ROLES if r in cfg.roles]
         self.store = SessionStore(opts.workdir)
+        self.pair = pair_mod.Pair(cfg, providers, opts, on_notice=self._notice, on_event=self._pair_event,
+                                  on_impl_event=self._event, on_answer=self._pair_answer) \
+            if pair_mod.has_pair(cfg) else None
 
     # ------------------------------------------------------------- sessions
 
@@ -161,6 +170,18 @@ class Chat:
     def _notice(self, text: str) -> None:
         display.notice(text, self.err)
 
+    def _pair_event(self, member, spec, event) -> None:
+        """A pair member's step: show what it looks at, not its draft text."""
+        if event.kind == run_mod.TOOL_CALL:
+            print("  " + display.provider_name(spec.provider, self.err) + display._tool_line(event, self.err),
+                  file=self.err, flush=True)
+        elif event.kind == run_mod.ERROR:
+            display.event(event, self.out, self.err)
+
+    def _pair_answer(self, text: str) -> None:
+        self._say("")
+        self._say(display.markdown(text, self.out))
+
     def _event(self, spec, event) -> None:
         if event.kind == "message":
             self._printed_message = True
@@ -189,7 +210,9 @@ class Chat:
     def banner(self) -> None:
         display.team_banner(self.cfg, self.out, subtitle="chat",
                             footer=f"{self.cfg.path}  ·  /help for commands")
-        if "receptionist" not in self.cfg.roles:
+        if self.pair and "receptionist" not in self.cfg.roles:
+            self._notice(f"every message goes to the lead pair: {self.pair.a.name} ⇄ {self.pair.b.name}")
+        elif "receptionist" not in self.cfg.roles:
             self._notice("no receptionist in the config: every message goes to lead")
 
     def loop(self) -> int:
@@ -227,6 +250,10 @@ class Chat:
             return True
         if line.startswith("/"):
             return self._command(line)
+        if self.pair and (self.state.forced_role == "lead" or
+                          (not self.state.forced_role and "receptionist" not in self.cfg.roles)):
+            self._pair_turn(line, user=line)
+            return True
         if self.state.forced_role:
             self._run_job(self.state.forced_role, self._with_history(line), continue_previous=False, user=line)
             return True
@@ -254,11 +281,15 @@ class Chat:
                           + "  " + display.access_tag(access, self.out))
                 for fb in role.fallbacks:
                     self._say(gray("   ↳ fallback  ") + display.agent_text(fb, self.out))
-                if role.critic:
+                if role.partner:
+                    self._say(gray("   ⇄ partner   ") + display.agent_text(role.partner, self.out))
+                elif role.critic:
                     self._say(gray(f"   {display.icon('critic', self.out)} critic   ")
                               + display.agent_text(role.critic, self.out))
         elif cmd == "/quota":
             self._quota()
+        elif cmd == "/details":
+            self._details()
         elif cmd == "/role":
             if arg in ("", "auto"):
                 self.state.forced_role = None
@@ -279,6 +310,8 @@ class Chat:
                 self._notice(f"unknown level '{arg}' (choose: {', '.join(config_mod.ACCESS_LEVELS)}, default)")
         elif cmd == "/clear":
             self.state = ChatState(access=self.state.access, forced_role=self.state.forced_role)
+            if self.pair:
+                self.pair.reset()
             self._notice("started a fresh conversation")
         else:
             self._notice(f"unknown command {cmd} (/help)")
@@ -348,7 +381,38 @@ class Chat:
 
     # -------------------------------------------------------------------- jobs
 
+    def _details(self) -> None:
+        last = self.pair.last if self.pair else {}
+        if not last.get("steps"):
+            self._notice("no pair discussion yet" if self.pair else "the lead is not a pair")
+            return
+        for who, step, text in last["steps"]:
+            self._say(display.rule(display.style(f"{who} · {step}", display.BOLD, stream=self.out), self.out))
+            self._say(display.markdown(text, self.out))
+        self._say("")
+
+    def _pair_turn(self, message: str, *, user: str) -> None:
+        opts = orchestrator.RunOptions(**{**self.opts.__dict__, "access": self.state.access})
+        self.pair.opts = opts
+        try:
+            result = self.pair.turn(message)
+        except KeyboardInterrupt:
+            self._notice("stopped the pair")
+            self._remember(f"user: {user}\nlead pair: stopped by the user")
+            return
+        if result.implemented:
+            display.finish(result.impl_status, bool(result.impl_ok), False, self.err)
+        elif not result.ok:
+            display.error(result.answer, self.err)
+        if result.log:
+            self._notice(f"the whole discussion: /details or {result.log}")
+        self.state.last_role = "lead"
+        self._remember(f"user: {user}\nlead pair ({', '.join(result.members)}): {result.answer[:700]}")
+
     def _run_job(self, role_name: str, task: str, *, continue_previous: bool, user: str) -> None:
+        if role_name == "lead" and self.pair:
+            self._pair_turn(task, user=user)
+            return
         resume = self._role_session(role_name) if continue_previous else None
         if continue_previous and resume:
             self._notice(f"continuing {role_name}'s previous session ({resume[0].describe()})")

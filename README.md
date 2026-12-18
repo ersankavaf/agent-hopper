@@ -4,6 +4,8 @@ Mevcut AI aboneliklerini (Claude, ChatGPT/Codex, …) API key olmadan birlikte
 kullanan çoklu-agent orkestratörü:
 
 - Resepsiyonist agent işi doğru seviyeye yönlendirir.
+- Ya da **lead çifti**: doğrudan lead'le konuşursun, her mesajın aynı anda iki modele
+  (ör. Claude Opus ve GPT Astra) gider; birlikte düşünüp ortak karar verirler.
 - Lead / orta / basit seviyeler; her biri için sağlayıcı, model ve effort seçilir.
 - Her seviyede isteğe bağlı aktör–kritik çapraz kontrolü.
 - Kota azalınca iş, bağlamıyla birlikte başka sağlayıcıya devredilir.
@@ -25,6 +27,49 @@ uv tool install -e .     # ya da: pipx install -e .
 ```
 
 Kurmadan denemek için: `PYTHONPATH=src python3 -m agent_hopper ...`
+
+## Lead çifti: iki model birlikte düşünür
+
+[examples/pair.toml](examples/pair.toml). Resepsiyonist yok, ara katman yok: `agent-hopper` yazınca
+doğrudan lead'le konuşursun. Lead'e bir `partner` verince lead iki modelden oluşur:
+
+```toml
+[roles.lead]
+provider = "claude"          # başkan: ortak cevabı yazar, işi uygular
+model = "opus"
+effort = "high"
+partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+```
+
+Her mesajın iki modele aynı anda gider:
+
+1. **Önce kendi başlarına:** İkisi paralel araştırır ve kendi önerisini yazar. Bu adımda dosya
+   değiştirmezler, birbirlerinin önerisini de görmezler.
+2. **Sonra birbirlerinin önerisine bakarlar:** Her biri diğerinin önerisini okur. Nerede daha iyi,
+   nerede yanlış, onu söyler ve kendi pozisyonunu günceller.
+3. **Ortak cevap:** Başkan çiftin cevabını yazar: önerdikleri yol, alternatifler ve hâlâ farklı
+   düşünüyorlarsa iki tarafın görüşü. Karar vermen gereken bir şey varsa onu sorarlar.
+4. **Uygulama:** Sadece sen bir değişiklik istediysen, ikisi anlaştıysa ve seçmen gereken bir şey
+   kalmadıysa yapılır. Başkan işi, tartıştığı oturumun içinde yapar. Partner de sonucu kendi
+   oturumunda inceler, yani tartışmayı hatırlayarak.
+   Aksi halde sana sorarlar. "Tamam, ikinci yolla yap" dediğinde uygularlar.
+
+Sohbet ya da basit bir soru tartışmaya gerek görmez: 2. ve 3. adımlar atlanır, başkan cevap verir.
+
+**Kota:** İş sırasında birinin kotası biterse diğeri tek başına devam eder:
+
+- Bu durum ekranda yazar. Bitenin kotası açılıp açılmadığı bir sonraki mesajda yeniden kontrol edilir.
+- Geri gelen model kaçırdığı turların özetini alır: sorduğun şeyler, verilen cevaplar, yapılan işler.
+  Böylece ikisi aynı yerden devam eder.
+- Uygulama sırasında başkanın kotası biterse işi partner devralır.
+
+Sohbette `/details`, son mesajın bütün tartışmasını gösterir: iki öneri ve iki eleştiri. Hepsi
+`.agent-hopper/logs/*-pair-*.log` dosyalarına da yazılır. `/clear` iki modele de yeni oturum açar,
+`agent-hopper -c` ise kaldığın yerden devam eder. `agent-hopper run --role lead "..."` aynı süreci
+tek seferlik çalıştırır.
+
+Tartışma adımlarında iki model de salt okunurdur. Claude bu adımlarda web'de arama yapıp sayfa
+okuyabilir (`WebSearch`, `WebFetch`).
 
 ## Örnek ekip
 

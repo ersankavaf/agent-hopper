@@ -347,7 +347,9 @@ def team_banner(cfg, stream: TextIO | None = None, subtitle: str = "", footer: s
     for name, role in cfg.roles.items():
         line = pad(role_tag(name, stream), 17) + agent_text(role.primary, stream)
         extras = []
-        if role.critic:
+        if getattr(role, "partner", None):
+            extras.append(f"⇄ {role.partner.describe()}")
+        elif role.critic:
             extras.append(f"{icon('critic', stream)} {role.critic.describe()}")
         if role.fallbacks:
             extras.append(f"+{len(role.fallbacks)} fallback")

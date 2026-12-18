@@ -26,6 +26,11 @@ Example (see `agent-hopper init` to generate one):
     critic = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
     critic_rounds = 2
 
+    # Or the lead as a pair: two agents that think every request through
+    # together and agree on what to do (see pair.py). The partner also reviews
+    # the work the pair implements.
+    partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+
 Parsing (`parse`) only checks the file's shape. Whether providers, models and
 efforts exist is checked by `validate`, which asks the provider plugins.
 """
@@ -103,6 +108,7 @@ class RoleConfig:
     critic: AgentSpec | None = None
     critic_rounds: int = 2
     access: str | None = None  # None: the run's --access (see effective_access)
+    partner: AgentSpec | None = None  # lead only: a second agent the lead thinks with (pair.py)
 
 
 @dataclass
@@ -138,6 +144,8 @@ class Config:
                 yield role.name, "fallback", fb
             if role.critic:
                 yield role.name, "critic", role.critic
+            if role.partner:
+                yield role.name, "partner", role.partner
 
 
 # --------------------------------------------------------------------- parsing
@@ -199,7 +207,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
             raise ConfigError(f"{where}: unknown role (known: {', '.join(ROLES)})")
         if not isinstance(raw, dict):
             raise ConfigError(f"{where}: expected a table")
-        allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds", "access"}
+        allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds", "access", "partner"}
         extra = set(raw) - allowed
         if extra:
             raise ConfigError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
@@ -220,7 +228,10 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
                 raise ConfigError(f"{where}.access: the {name} role always runs read-only")
             if access not in ACCESS_LEVELS:
                 raise ConfigError(f"{where}.access: expected one of {', '.join(ACCESS_LEVELS)}, got {access!r}")
-        roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access)
+        partner = _agent(raw["partner"], f"{where}.partner") if "partner" in raw else None
+        if partner and name != "lead":
+            raise ConfigError(f"{where}.partner: only the lead role can work as a pair")
+        roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access, partner)
     roles = {n: roles[n] for n in ROLES if n in roles}  # canonical order
 
     raw_h = data.get("handover") or {}
@@ -322,8 +333,14 @@ def validate(config: Config, providers: dict[str, Any] | None = None) -> list[Is
 
     for role in config.roles.values():
         where = f"roles.{role.name}"
-        if not role.fallbacks:
+        if not role.fallbacks and not role.partner:
             warn(where, "no fallbacks: this role cannot hand over when its quota runs out")
+        if role.partner:
+            if role.partner.provider == role.primary.provider:
+                warn(f"{where}.partner", "same provider as the lead: both share one quota, and a model "
+                                         "from another company catches different mistakes")
+            if role.critic:
+                warn(f"{where}.critic", "not used: in a pair, the partner reviews the work")
         for i, fb in enumerate(role.fallbacks):
             if fb.provider == role.primary.provider:
                 warn(f"{where}.fallbacks[{i}]", "same provider as the primary, so it shares the same quota")
@@ -390,8 +407,11 @@ def render(config: Config) -> str:
             out.append(f"effort = {_q(role.primary.effort)}")
         if role.fallbacks:
             out.append("fallbacks = [" + ", ".join(fb.to_toml_inline() for fb in role.fallbacks) + "]")
+        if role.partner:
+            out.append(f"partner = {role.partner.to_toml_inline()}")
         if role.critic:
             out.append(f"critic = {role.critic.to_toml_inline()}")
+        if role.critic or role.partner:
             out.append(f"critic_rounds = {role.critic_rounds}")
         if role.access:
             out.append(f"access = {_q(role.access)}")

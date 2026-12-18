@@ -104,7 +104,7 @@ class ClaudeRunTests(unittest.TestCase):
         self.assertEqual(cmd[:3], ["claude", "-p", "hi"])
         for flag, value in (("--model", "haiku"), ("--effort", "low"), ("--resume", "s1"),
                             ("--append-system-prompt", "be brief"), ("--permission-mode", "dontAsk"),
-                            ("--allowedTools", "Read Grep Glob")):
+                            ("--allowedTools", "Read Grep Glob WebSearch WebFetch")):
             self.assertEqual(cmd[cmd.index(flag) + 1], value)
         full = claude.build_run_command(RunRequest("hi", access="full"))
         self.assertEqual(full[full.index("--permission-mode") + 1], "bypassPermissions")

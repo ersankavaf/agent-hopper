@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+from agent_hopper import config, orchestrator
+from agent_hopper.chat import Chat
+from agent_hopper.pair import Pair, PairStore, split_meta
+
+from tests.test_handover import FakeProvider, done, init, report
+
+CFG = """
+[providers.a]
+[providers.b]
+[roles.lead]
+provider = "a"
+model = "big"
+partner = { provider = "b", model = "huge" }
+critic_rounds = 1
+"""
+
+
+def reply(text, meta, session):
+    return [init(session), done(f"{text}\n\n{json.dumps(meta)}", session=session)]
+
+
+class SplitTests(unittest.TestCase):
+    def test_split(self):
+        body, meta = split_meta('Do X.\n\n```json\n{"discuss": true, "act": false}\n```', {"discuss"})
+        self.assertEqual(body, "Do X.")
+        self.assertEqual(meta, {"discuss": True, "act": False})
+        body, meta = split_meta('Use {"a": 1} here.\n{"agree": true}', {"agree"})
+        self.assertEqual((body, meta), ('Use {"a": 1} here.', {"agree": True}))
+        self.assertEqual(split_meta("plain", {"agree"}), ("plain", {}))
+
+
+class PairTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.workdir = Path(self.tmp.name)
+        self.cfg = config.parse(tomllib.loads(CFG), path=self.workdir / "agent-hopper.toml")
+        self.notices, self.answers = [], []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pair(self, a, b):
+        self.a, self.b = a, b
+        opts = orchestrator.RunOptions(workdir=self.workdir, poll_interval=30, track=False)
+        return Pair(self.cfg, {"a": a, "b": b}, opts, on_notice=self.notices.append,
+                    on_answer=self.answers.append)
+
+    def test_discussion_then_ask_the_user(self):
+        a = FakeProvider("a", [reply("A: use SQLite.", {"discuss": True, "act": False}, "a1"),
+                               reply("B is right about locking.", {"agree": True, "act": False}, "a1"),
+                               reply("**Recommendation:** SQLite with WAL.\n**Alternatives:** Postgres.",
+                                     {"next": "ask_user", "plan": "add sqlite"}, "a1")])
+        b = FakeProvider("b", [reply("B: SQLite, but enable WAL.", {"discuss": True, "act": False}, "b1"),
+                               reply("Agreed.", {"agree": True, "act": False}, "b1")])
+        result = self.pair(a, b).turn("Hangi veritabanını kullanalım?")
+
+        self.assertTrue(result.ok)
+        self.assertFalse(result.implemented)
+        self.assertEqual(result.answer, "**Recommendation:** SQLite with WAL.\n**Alternatives:** Postgres.")
+        self.assertEqual(self.answers, [result.answer])
+        self.assertEqual(len(a.requests), 3)
+        self.assertEqual(len(b.requests), 2)
+        self.assertTrue(all(r.access == "read-only" for r in a.requests + b.requests))
+        self.assertIn("Hangi veritabanını", a.requests[0].prompt)
+        self.assertIn("b huge", a.requests[0].system_prompt)  # each knows who its partner is
+        self.assertIn("B: SQLite, but enable WAL.", a.requests[1].prompt)  # each reads the other's proposal
+        self.assertIn("A: use SQLite.", b.requests[1].prompt)
+        self.assertNotIn('"discuss"', b.requests[1].prompt)  # without the JSON line
+        self.assertEqual((a.requests[1].resume, b.requests[1].resume), ("a1", "b1"))  # own sessions
+        self.assertIn("Agreed.", a.requests[2].prompt)  # the chair writes the answer from B's position
+        state = PairStore(self.workdir).load_state()
+        self.assertEqual((state["a"]["session"], state["b"]["session"]), ("a1", "b1"))
+        self.assertTrue(result.log.read_text().count("B: SQLite, but enable WAL."))
+
+    def test_agreement_is_implemented_and_reviewed_by_the_partner(self):
+        a = FakeProvider("a", [reply("Add a --verbose flag.", {"discuss": True, "act": True}, "a1"),
+                               reply("Fine.", {"agree": True, "act": True}, "a1"),
+                               reply("We add --verbose.", {"next": "implement", "plan": "Add --verbose to cli.py"},
+                                     "a1"),
+                               [init("a1"), done("Added --verbose; tests pass.", session="a1")]])
+        b = FakeProvider("b", [reply("Add --verbose, also -v.", {"discuss": True, "act": True}, "b1"),
+                               reply("Agreed.", {"agree": True, "act": True}, "b1"),
+                               [init("b1"), done('{"verdict": "approve", "issues": []}', session="b1")]])
+        result = self.pair(a, b).turn("--verbose ekle")
+
+        self.assertTrue(result.implemented)
+        self.assertTrue(result.impl_ok)
+        work = a.requests[3]
+        self.assertEqual(work.access, "workspace-write")
+        self.assertEqual(work.resume, "a1")  # the chair implements in the session where it discussed it
+        self.assertIn("Add --verbose to cli.py", work.prompt)
+        check = b.requests[2]
+        self.assertEqual((check.access, check.resume), ("read-only", "b1"))  # the partner reviews in its own
+        self.assertIn("reviewer", check.prompt)
+        self.assertEqual(self.answers, ["We add --verbose."])  # shown before the work started
+        self.assertIn("Added --verbose; tests pass.", result.answer)
+
+    def test_small_talk_skips_the_discussion(self):
+        a = FakeProvider("a", [reply("Merhaba!", {"discuss": False, "act": False}, "a1")])
+        b = FakeProvider("b", [reply("Selam!", {"discuss": False, "act": False}, "b1")])
+        result = self.pair(a, b).turn("merhaba")
+        self.assertEqual(result.answer, "Merhaba!")
+        self.assertEqual((len(a.requests), len(b.requests)), (1, 1))
+
+    def test_one_runs_out_the_other_carries_on_then_it_catches_up(self):
+        blocked, ok = report(blocked=True, provider="b"), report(provider="b")
+        a = FakeProvider("a", [reply("A alone, turn 1.", {"discuss": True, "act": False}, "a1"),
+                               reply("A alone, turn 2.", {"act": False}, "a1"),
+                               reply("A, turn 3.", {"discuss": False, "act": False}, "a1")])
+        b = FakeProvider("b", [reply("B back.", {"discuss": False, "act": False}, "b1")],
+                         quotas=[blocked, blocked, ok])
+        pair = self.pair(a, b)
+
+        first = pair.turn("soru 1")  # b turns out to be out of quota while a thinks
+        self.assertTrue(first.solo)
+        self.assertEqual(first.answer, "A alone, turn 1.")
+        self.assertTrue(any("dropped out" in n for n in self.notices))
+
+        second = pair.turn("soru 2")  # b is checked first: a knows it works alone
+        self.assertTrue(second.solo)
+        self.assertIn("decide alone", a.requests[1].system_prompt)
+        self.assertEqual(a.requests[1].resume, "a1")
+        self.assertIn("A alone, turn 1.", a.requests[1].prompt)  # the outcome of turn 1
+
+        third = pair.turn("soru 3")  # b is back and is told what it missed
+        self.assertFalse(third.solo)
+        self.assertEqual(len(b.requests), 1)
+        missed = b.requests[0].prompt
+        self.assertIn("soru 1", missed)
+        self.assertIn("A alone, turn 2.", missed)
+        self.assertIn("soru 3", missed)
+        self.assertNotIn("A alone, turn 1.", a.requests[2].prompt)  # a has already been told turn 1
+
+    def test_both_out(self):
+        blocked = report(blocked=True)
+        a = FakeProvider("a", [], quotas=[blocked])
+        b = FakeProvider("b", [], quotas=[blocked])
+        result = self.pair(a, b).turn("x")
+        self.assertFalse(result.ok)
+        self.assertIn("unavailable", result.answer)
+
+
+class ChatPairTests(unittest.TestCase):
+    def test_messages_go_to_the_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            cfg = config.parse(tomllib.loads(CFG), path=workdir / "agent-hopper.toml")
+            a = FakeProvider("a", [reply("Merhaba!", {"discuss": False}, "a1")])
+            b = FakeProvider("b", [reply("Selam!", {"discuss": False}, "b1")])
+            out, err = io.StringIO(), io.StringIO()
+            chat = Chat(cfg, {"a": a, "b": b}, orchestrator.RunOptions(workdir=workdir, poll_interval=30),
+                        out=out, err=err)
+            chat.handle("merhaba")
+            self.assertIn("Merhaba!", out.getvalue())
+            chat.handle("/details")
+            self.assertIn("Selam!", out.getvalue())
+
+
+class ConfigTests(unittest.TestCase):
+    def test_partner(self):
+        cfg = config.parse(tomllib.loads(CFG))
+        self.assertEqual(cfg.roles["lead"].partner, config.AgentSpec("b", "huge"))
+        self.assertEqual(config.parse(tomllib.loads(config.render(cfg))).roles["lead"].partner,
+                         cfg.roles["lead"].partner)
+        self.assertIn(("lead", "partner", cfg.roles["lead"].partner), list(cfg.agents()))
+        with self.assertRaises(config.ConfigError):
+            config.parse(tomllib.loads('[roles.lead]\nprovider = "a"\n[roles.mid]\nprovider = "a"\n'
+                                       'partner = { provider = "b" }\n'))
+
+
+if __name__ == "__main__":
+    unittest.main()

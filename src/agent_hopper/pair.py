@@ -1,0 +1,633 @@
+"""Lead as a pair: two agents from different providers think every request
+through together, then agree on what to do.
+
+    [roles.lead]
+    provider = "claude"            # member A, the chair
+    model = "opus"
+    partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }   # member B
+
+Each user message goes to both members at once:
+
+  1. propose    both, in parallel, read-only: their own research and proposal;
+                neither sees the other's yet
+  2. review     both, in parallel, read-only: each reads the other's proposal,
+                says where it is better or wrong, and gives a revised position
+  3. agree      the chair writes the pair's answer for the user: recommendation,
+                alternatives, and where the two still differ; and decides whether
+                to implement now or to ask the user first
+  4. implement  only when the user asked for work to be done (code, commands,
+                videos, ...), both agree and nothing is
+                left for the user to choose: the chair does the work in its own
+                session (it remembers the discussion), and the partner reviews it
+                in its own session (actor-critic). If the chair runs out of quota,
+                the partner takes over.
+
+A message that needs no decision (small talk, a plain question) skips steps 2
+and 3: the chair's answer is shown.
+
+Quota: member A is [lead.primary, *lead.fallbacks] (the first with quota),
+member B is the partner. A member whose agents are all out of quota sits the
+turn out, and the other one works alone (no review). When it is back, it gets
+what happened while it was away, so the two stay in step.
+
+State is kept per project in .agent-hopper/pair/: each member's session and
+the last turn it has seen (state.json), and every turn's request and outcome
+(turns.jsonl). Each turn's full discussion goes to .agent-hopper/logs/.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from . import orchestrator
+from . import run as run_mod
+from .config import AgentSpec, Config, RoleConfig
+from .handover import HandoverRunner
+from .providers.base import Provider
+from .sessions import role_agent
+
+PAIR_DIR = Path(".agent-hopper") / "pair"
+LOG_DIR = Path(".agent-hopper") / "logs"
+CONTEXT_TURNS = 6  # earlier turns given to a member that starts without its session
+STEP_TIMEOUT = 1800.0
+
+PAIR_SYSTEM = """You are one of the two lead engineers of the user's project, working as a pair. \
+agent-hopper runs you both. You are {me}; your partner is {other}, a model from another company. \
+The user talks to both of you at once.
+
+For every message you each think on your own first, then read each other's proposal, then agree on \
+what the pair should do and tell the user. Be direct and specific. Disagree when you have a reason, \
+and change your mind when your partner is right: the goal is the best result for the user, not \
+winning. Answer the user in the language they write in."""
+
+SOLO_SYSTEM = """You are the lead engineer of the user's project. agent-hopper runs you. You \
+normally work as a pair with {other}, but it is out of quota right now, so you decide alone. \
+Answer the user in the language they write in."""
+
+PROPOSE = """{context}# The user's message
+
+{message}
+
+# Step 1 of 3: think on your own
+
+Your partner is working on the same message right now; you will see its proposal next.
+Research what you need: read the code and docs, and run read-only checks. Do not change any files yet.
+
+Then write your answer in Markdown:
+- what the user wants, as you understand it
+- your proposal: what to do and why, concretely (files, steps)
+- alternatives worth considering, with their trade-offs
+- risks, and questions the user has to decide
+For small talk or a plain question, just answer briefly.
+
+End with one line of JSON, nothing after it:
+{{"discuss": true or false, "act": true or false}}
+- discuss: false only when the message needs no decision (small talk, a plain factual question).
+- act: true when the user asked for work to be done (change code, run commands or tests, render a video, \
+make files, ...), not only for advice, and you would do it now.
+"""
+
+SOLO_PROPOSE = """{context}# The user's message
+
+{message}
+
+Research what you need: read the code and docs, and run read-only checks. Do not change any files yet.
+Then answer in Markdown: your recommendation and why, alternatives with trade-offs, and anything the \
+user has to decide. For small talk or a plain question, just answer briefly.
+
+End with one line of JSON, nothing after it:
+{{"act": true or false, "plan": "<if act: a complete, self-contained implementation plan in English>"}}
+- act: true only when the user asked for work to be done (code, commands, tests, videos, files) and \
+nothing is left for the user to choose.
+"""
+
+REVIEW = """# Step 2 of 3: your partner's proposal
+
+{other} proposed this:
+
+---
+{proposal}
+---
+
+Compare it with yours and check it against the code. Where is it better than yours? Where is it \
+wrong, risky or missing something? Then give your revised position: what you now think the pair \
+should do. Be concise.
+
+End with one line of JSON, nothing after it:
+{{"agree": true or false, "act": true or false}}
+- agree: true when you and your partner now want essentially the same thing.
+- act: true when the user asked for work to be done and you would do it now.
+"""
+
+AGREE = """# Step 3 of 3: the pair's answer
+
+{other}'s revised position, after reading your proposal:
+
+---
+{review}
+---
+
+You speak for the pair. Write the answer the user will read, in Markdown. Write all of it in the \
+language of the user's message, which was:
+
+> {message}
+
+Sections:
+- **Recommendation**: what you both think is best, and why
+- **Alternatives**: other workable options and their trade-offs (leave out if there are none)
+- **Where we differ**: each side's view, put fairly, if you still disagree (leave out if you agree)
+- **Plan**: the concrete steps, if there is work to do
+- **Questions for you**: what the user has to decide, if anything
+Present your partner's view as fairly as your own.
+
+End with one line of JSON, nothing after it:
+{{"next": "implement" or "ask_user", "plan": "<a complete, self-contained implementation plan in English>"}}
+- next: "implement" only when the user asked for this work, you both agree, and nothing is left \
+for the user to choose. Otherwise "ask_user": the user decides first.
+"""
+
+IMPLEMENT = """The pair agreed on what to do, and the user asked for it. Do it now, all of it yourself: \
+change files, run commands, tests and tools such as ffmpeg as the plan needs. Follow the plan, check \
+the result (run the tests, look at the output files), then report what you did and how you checked it. Write the report in the language of the user's message:
+
+> {message}
+
+# Plan
+
+{plan}
+"""
+
+CONTEXT_HEAD = "# What happened since you last took part\n\n"
+FRESH_HEAD = ("# Earlier in this conversation\n\n_You are starting without your earlier session; this is what "
+              "happened before. Check the current files yourself._\n\n")
+
+
+# ---------------------------------------------------------------- parsing
+
+
+def split_meta(text: str, keys: set[str]) -> tuple[str, dict[str, Any]]:
+    """Split an agent's reply into its Markdown body and the last JSON object
+    that has one of `keys` (the line of JSON it was asked to end with)."""
+    text = text or ""
+    decoder = json.JSONDecoder()
+    found = None
+    for start in (i for i, ch in enumerate(text) if ch == "{"):
+        try:
+            data, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and keys & set(data):
+            found = (start, end, data)
+    if found is None:
+        return text.strip(), {}
+    start, end, data = found
+    body = text[:start] + text[end:]
+    body = re.sub(r"```(?:json)?\s*```", "", body)  # the fence the JSON sat in
+    return body.strip(), data
+
+
+def _quote(message: str, limit: int = 600) -> str:
+    text = " ".join(message.split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def flag(meta: dict[str, Any], key: str, default: bool = False) -> bool:
+    value = meta.get(key, default)
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "1")
+    return bool(value)
+
+
+# ----------------------------------------------------------------- state
+
+
+@dataclass
+class Member:
+    key: str  # "a" (primary chain, the chair) or "b" (the partner)
+    chain: RoleConfig
+    spec: AgentSpec | None = None  # the agent that answered last this turn
+    session: str | None = None
+    seen: int = 0  # the last turn whose outcome this member has been told
+    out: str | None = None  # why it sits this turn out
+    proposal: str = ""
+    review: str = ""
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def name(self) -> str:
+        return (self.spec or self.chain.primary).describe()
+
+    @property
+    def tag(self) -> str:
+        return (self.spec or self.chain.primary).provider
+
+
+@dataclass
+class TurnResult:
+    answer: str
+    members: list[str]  # who took part
+    solo: bool = False
+    implemented: bool = False
+    impl_ok: bool | None = None
+    impl_status: str = ""
+    log: Path | None = None
+    ok: bool = True
+    shown: bool = False  # on_answer was called
+
+
+class PairStore:
+    def __init__(self, workdir: Path) -> None:
+        self.dir = Path(workdir) / PAIR_DIR
+        self.state_path, self.turns_path = self.dir / "state.json", self.dir / "turns.jsonl"
+
+    def load_state(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save_state(self, data: dict[str, Any]) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.state_path.with_name(f".state.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.state_path)
+
+    def turns(self) -> list[dict[str, Any]]:
+        try:
+            lines = self.turns_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        out = []
+        for line in lines:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
+
+    def add_turn(self, turn: dict[str, Any]) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        with self.turns_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(turn, ensure_ascii=False) + "\n")
+
+    def reset(self) -> None:
+        for path in (self.state_path, self.turns_path):
+            path.unlink(missing_ok=True)
+
+
+def has_pair(cfg: Config) -> bool:
+    lead = cfg.roles.get("lead")
+    return bool(lead and lead.partner)
+
+
+# ------------------------------------------------------------------ pair
+
+
+Notice = Callable[[str], None]
+Say = Callable[[str], None]
+EventHook = Callable[[Member, AgentSpec, Any], None]
+
+
+class Pair:
+    def __init__(self, cfg: Config, providers: dict[str, Provider], opts: orchestrator.RunOptions, *,
+                 on_notice: Notice | None = None, on_event: EventHook | None = None,
+                 on_impl_event: Callable[..., None] | None = None, on_answer: Say | None = None,
+                 step_timeout: float = STEP_TIMEOUT) -> None:
+        """on_answer gets the pair's answer as soon as it is ready, before any
+        implementation starts (whose progress then goes to on_impl_event)."""
+        lead = cfg.roles["lead"]
+        if lead.partner is None:
+            raise ValueError("[roles.lead] has no partner")
+        self.cfg, self.providers, self.opts = cfg, providers, opts
+        self.lead = lead
+        self.notice = on_notice or (lambda text: None)
+        self.on_event = on_event or (lambda member, spec, event: None)
+        self.on_impl_event = on_impl_event or (lambda spec, event: None)
+        self.on_answer = on_answer or (lambda text: None)
+        self.step_timeout = step_timeout
+        self.store = PairStore(opts.workdir)
+        self.a = Member("a", RoleConfig("lead", lead.primary, list(lead.fallbacks)))
+        self.b = Member("b", RoleConfig("lead-partner", lead.partner, []))
+        self.last: dict[str, Any] = {}  # the last turn's full discussion, for /details
+        self._last_text: dict[str, str] = {}
+        self._restore()
+
+    @property
+    def members(self) -> list[Member]:
+        return [self.a, self.b]
+
+    # ------------------------------------------------------------ state
+
+    def _restore(self) -> None:
+        state = self.store.load_state()
+        for m in self.members:
+            saved = state.get(m.key) or {}
+            spec = role_agent(m.chain, saved.get("agent"))
+            m.spec, m.session = (spec, saved.get("session")) if spec and saved.get("session") else (None, None)
+            m.seen = int(saved.get("seen") or 0)
+            m.out = saved.get("out")
+
+    def _save(self) -> None:
+        self.store.save_state({m.key: {"agent": m.spec.describe() if m.spec else None, "session": m.session,
+                                       "seen": m.seen, "out": m.out} for m in self.members})
+
+    def reset(self) -> None:
+        """Start a fresh conversation: new sessions, no history."""
+        self.store.reset()
+        for m in self.members:
+            m.spec, m.session, m.seen, m.out = None, None, 0, None
+
+    # ----------------------------------------------------------- context
+
+    @staticmethod
+    def _outcome(turn: dict[str, Any]) -> str:
+        parts = [f"## Turn {turn['n']}", "", f"**User:** {turn['user'][:1500]}", "",
+                 f"**The pair's answer** ({', '.join(turn.get('members') or [])}):", "", turn["answer"][:2500]]
+        if turn.get("impl"):
+            parts += ["", f"**Implementation:** {turn['impl'][:1500]}"]
+        return "\n".join(parts)
+
+    def _context(self, m: Member, turns: list[dict[str, Any]], *, fresh: bool) -> str:
+        if fresh:
+            chosen = turns[-CONTEXT_TURNS:]
+            head = FRESH_HEAD
+        else:
+            chosen = [t for t in turns if t["n"] > m.seen][-CONTEXT_TURNS:]
+            head = CONTEXT_HEAD
+        if not chosen:
+            return ""
+        return head + "\n\n".join(self._outcome(t) for t in chosen) + "\n\n"
+
+    # ------------------------------------------------------------- steps
+
+    def _other(self, m: Member) -> Member:
+        return self.b if m is self.a else self.a
+
+    def _ask(self, m: Member, prompt: str, *, fresh_prompt: str | None = None, system: str) -> bool:
+        """One step for one member, in its own session. False: it could not
+        answer (out of quota, or an error); m.out says why."""
+        runner = HandoverRunner(m.chain, self.cfg.handover, self.providers, workdir=self.opts.workdir,
+                                access="read-only", timeout=self.step_timeout, poll_interval=self.opts.poll_interval,
+                                system_prompt=system, on_event=lambda spec, event: self.on_event(m, spec, event),
+                                on_notice=lambda text: None)
+        resume = (m.spec, m.session) if m.spec and m.session else None
+        self._last_text.pop(m.key, None)
+        chain = runner.run(prompt, prompt=prompt, resume=resume, fresh_prompt=fresh_prompt)
+        for path in chain.handoffs:  # a discussion step has nothing to hand over
+            path.unlink(missing_ok=True)
+        ran = next((a for a in reversed(chain.attempts) if a.result), None)
+        if not chain.ok:
+            if chain.out_of_quota:
+                m.out = "out of quota"
+            else:
+                m.out = (chain.final.error if chain.final and chain.final.error else "failed")[:200]
+            return False
+        if ran is not None:
+            m.spec, m.session = ran.agent, ran.result.session_id or None
+        self._last_text[m.key] = chain.final_text
+        return True
+
+    def _parallel(self, members: list[Member], step: Callable[[Member], bool]) -> list[Member]:
+        """Run `step` for every member at once; returns those that answered."""
+        if len(members) == 1:
+            return [m for m in members if step(m)]
+        with ThreadPoolExecutor(max_workers=len(members)) as pool:
+            futures = [(m, pool.submit(step, m)) for m in members]
+            try:
+                done = [(m, f.result()) for m, f in futures]
+            except KeyboardInterrupt:
+                run_mod.shut_down()  # stop both agents, then let the next turn start agents again
+                pool.shutdown(wait=True)
+                run_mod.SHUTDOWN.clear()
+                raise
+        return [m for m, ok in done if ok]
+
+    def _system(self, m: Member, solo: bool) -> str:
+        other = self._other(m)
+        if solo:
+            return SOLO_SYSTEM.format(other=other.name)
+        return PAIR_SYSTEM.format(me=m.name, other=other.name)
+
+    # -------------------------------------------------------------- turn
+
+    def _available(self, m: Member) -> bool:
+        """Whether any agent of the member's chain has quota now (free check)."""
+        from .handover import OK, decide
+        for spec in [m.chain.primary, *m.chain.fallbacks]:
+            provider = self.providers.get(spec.provider)
+            if provider is None or not provider.can_run:
+                continue
+            try:
+                report = provider.read_quota(allow_spend=False)
+            except Exception:  # noqa: BLE001 - unknown quota: assume it can run
+                return True
+            if decide(report, self.cfg.handover).level == OK:
+                return True
+        return False
+
+    def turn(self, message: str) -> TurnResult:
+        turns = self.store.turns()
+        n = (turns[-1]["n"] if turns else 0) + 1
+        for m in self.members:
+            m.proposal, m.review, m.meta = "", "", {}
+        log = self._open_log(n, message)
+        self.last = {"n": n, "user": message, "steps": []}
+
+        def record(m: Member, step: str, text: str) -> None:
+            self.last["steps"].append((m.name, step, text))
+            self._log(log, f"{m.name} · {step}", text)
+
+        # A member that was out last turn is checked first, so the other one
+        # knows from the start whether it works alone this time.
+        expected = []
+        for m in self.members:
+            if m.out and not self._available(m):
+                m.out = "still out of quota"
+            else:
+                m.out = None
+                expected.append(m)
+        if not expected:
+            return self._nobody(n, message, log)
+        if len(expected) == 1:
+            return self._solo(n, message, expected[0], turns, log, record)
+
+        # 1. propose
+        self.notice(f"pair: {self.a.name} ⇄ {self.b.name} · each thinking on its own")
+
+        def propose(m: Member) -> bool:
+            return self._ask(m, PROPOSE.format(context=self._context(m, turns, fresh=False), message=message),
+                             fresh_prompt=PROPOSE.format(context=self._context(m, turns, fresh=True),
+                                                         message=message),
+                             system=self._system(m, solo=False))
+
+        live = self._parallel(self.members, propose)
+        for m in live:
+            m.proposal, m.meta = split_meta(self._final_text(m), {"discuss", "act"})
+            record(m, "proposal", m.proposal)
+        if not live:
+            return self._nobody(n, message, log)
+        if len(live) == 1:
+            # The other dropped out while thinking: this proposal is the answer.
+            m = live[0]
+            self.notice(f"pair: {self._other(m).name} dropped out ({self._other(m).out}); "
+                        f"{m.name} answers alone")
+            result = TurnResult(m.proposal, [m.name], solo=True, log=log)
+            if flag(m.meta, "act") and not flag(m.meta, "discuss", True):
+                self._implement(result, m, None, m.proposal, message)
+            return self._finish(n, message, result, took_part=live)
+        chair, partner = self.a, self.b
+
+        if not any(flag(m.meta, "discuss", True) for m in live):
+            # Nothing to decide: the chair's answer stands.
+            self.notice("pair: nothing to decide; the chair answers")
+            result = TurnResult(chair.proposal, [m.name for m in live], log=log)
+            if all(flag(m.meta, "act") for m in live):
+                self._implement(result, chair, partner, chair.proposal, message)
+            return self._finish(n, message, result, took_part=live)
+
+        # 2. review
+        self.notice("pair: reading each other's proposals")
+
+        def review(m: Member) -> bool:
+            other = self._other(m)
+            return self._ask(m, REVIEW.format(other=other.name, proposal=other.proposal or "(no proposal)"),
+                             system=self._system(m, solo=False))
+
+        reviewed = self._parallel(live, review)
+        for m in reviewed:
+            m.review, m.meta = split_meta(self._final_text(m), {"agree", "act"})
+            record(m, "review", m.review)
+        agree = len(reviewed) == 2 and all(flag(m.meta, "agree") for m in reviewed)
+        both_act = len(reviewed) == 2 and all(flag(m.meta, "act") for m in reviewed)
+        if len(reviewed) == 2:
+            self.notice("pair: " + ("they agree" if agree else "they still differ"))
+        else:
+            for m in live:
+                if m not in reviewed:
+                    self.notice(f"pair: {m.name} dropped out during the review ({m.out})")
+
+        # 3. agree: the chair writes the pair's answer; if it cannot, the partner does
+        for writer in [m for m in (chair, partner) if m in reviewed] or live:
+            other = self._other(writer)
+            text = other.review or other.proposal or "(no answer)"
+            if not self._ask(writer, AGREE.format(other=other.name, review=text, message=_quote(message)),
+                             system=self._system(writer, solo=False)):
+                continue
+            answer, meta = split_meta(self._final_text(writer), {"next", "plan"})
+            record(writer, "answer", answer)
+            result = TurnResult(answer, [m.name for m in live], log=log)
+            if str(meta.get("next", "")).strip().lower() == "implement" and agree and both_act:
+                plan = str(meta.get("plan") or "").strip() or answer
+                self._implement(result, writer, other if other in reviewed and not other.out else None,
+                                plan, message)
+            return self._finish(n, message, result, took_part=live)
+
+        # Neither could write the joint answer: show both positions.
+        answer = "\n\n".join(f"### {m.name}\n\n{m.review or m.proposal}" for m in live)
+        return self._finish(n, message, TurnResult(answer, [m.name for m in live], log=log), took_part=live)
+
+    def _nobody(self, n: int, message: str, log: Path) -> TurnResult:
+        answer = "Both members of the pair are unavailable: " + "; ".join(
+            f"{m.name}: {m.out}" for m in self.members)
+        return self._finish(n, message, TurnResult(answer, [], ok=False, log=log), took_part=[])
+
+    def _solo(self, n, message, m: Member, turns, log, record) -> TurnResult:
+        other = self._other(m)
+        self.notice(f"pair: {other.name} is out ({other.out}); {m.name} works alone")
+        ok = self._ask(m, SOLO_PROPOSE.format(context=self._context(m, turns, fresh=False), message=message),
+                       fresh_prompt=SOLO_PROPOSE.format(context=self._context(m, turns, fresh=True),
+                                                        message=message),
+                       system=self._system(m, solo=True))
+        if not ok:
+            return self._nobody(n, message, log)
+        body, meta = split_meta(self._final_text(m), {"act", "plan"})
+        record(m, "answer (alone)", body)
+        result = TurnResult(body, [m.name], solo=True, log=log)
+        if flag(meta, "act"):
+            plan = str(meta.get("plan") or "").strip() or body
+            self._implement(result, m, None, plan, message)
+        return self._finish(n, message, result, took_part=[m])
+
+    def _final_text(self, m: Member) -> str:
+        return self._last_text.get(m.key, "")
+
+    # ----------------------------------------------------- implementation
+
+    def _implement(self, result: TurnResult, doer: Member, checker: Member | None, plan: str, message: str) -> None:
+        """The doer implements in its own session; the checker reviews in its own."""
+        self._show(result)
+        lead = self.lead
+        doer_spec = doer.spec or doer.chain.primary
+        other = self._other(doer)
+        # If the doer runs out mid-work, the other member takes over first: it knows the discussion.
+        order = [other.spec, other.chain.primary, *other.chain.fallbacks, doer.chain.primary, *doer.chain.fallbacks]
+        fallbacks = [s for s in dict.fromkeys(x for x in order if x) if s != doer_spec]
+        role = RoleConfig("lead", doer_spec, fallbacks,
+                          critic=checker.spec if checker else None, critic_rounds=lead.critic_rounds,
+                          access=lead.access)
+        cfg = dataclasses.replace(self.cfg, roles={**self.cfg.roles, "lead": role})
+        self.notice(f"pair: {doer.name} implements" + (f", {checker.name} reviews" if checker else ""))
+        task = f"{plan}\n\n(The user's request: {message[:1000]})"
+        resume = (doer_spec, doer.session) if doer.session else None
+        critic_resume = checker.session if checker and checker.spec == role.critic else None
+        _, reviewed = orchestrator.run_role(cfg, "lead", task, providers=self.providers, opts=self.opts,
+                                            on_event=self.on_impl_event, on_notice=self.notice,
+                                            prompt=IMPLEMENT.format(plan=plan, message=_quote(message)),
+                                            resume=resume,
+                                            critic_resume=critic_resume)
+        session = orchestrator.last_session(reviewed)
+        if session and session[0] == doer_spec:
+            doer.session = session[1]
+        if checker and reviewed.critic_session:
+            checker.session = reviewed.critic_session
+        result.implemented = True
+        result.impl_ok = reviewed.chain.ok
+        result.impl_status = orchestrator.status_line(role, reviewed, self.opts)
+        report = reviewed.final_text.strip()
+        result.answer += ("\n\n---\n\n**Implementation** (" + result.impl_status + ")\n\n" + report) if report \
+            else f"\n\n---\n\n**Implementation:** {result.impl_status}"
+
+    # ------------------------------------------------------------- finish
+
+    def _show(self, result: TurnResult) -> None:
+        if not result.shown:
+            result.shown = True
+            self.on_answer(result.answer)
+
+    def _finish(self, n: int, message: str, result: TurnResult, *, took_part: list[Member]) -> TurnResult:
+        self._show(result)
+        impl = result.impl_status if result.implemented else ""
+        self.store.add_turn({"n": n, "user": message, "answer": result.answer, "members": result.members,
+                             "impl": impl, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        # Whoever took part has been told every earlier turn and knows this
+        # one's question; it is told this turn's outcome (the pair's answer,
+        # the implementation) next time.
+        for m in took_part:
+            m.seen = n - 1
+        self._save()
+        if result.log:
+            self._log(result.log, "result", result.answer)
+        return result
+
+    # ---------------------------------------------------------------- log
+
+    def _open_log(self, n: int, message: str) -> Path:
+        folder = self.opts.workdir / LOG_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-pair-{n}.log"
+        path.write_text(f"# pair turn {n}\n\n{message}\n\n", encoding="utf-8")
+        return path
+
+    @staticmethod
+    def _log(path: Path, title: str, text: str) -> None:
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"\n## {title}\n\n{text}\n")

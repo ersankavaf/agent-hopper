@@ -127,6 +127,7 @@ class ReviewedResult:
     chain: ChainResult  # the actor's last chain
     reviews: list[Review] = field(default_factory=list)
     chains: list[ChainResult] = field(default_factory=list)  # every actor chain, in order
+    critic_session: str | None = None  # the critic's session after the last review
 
     @property
     def ok(self) -> bool:
@@ -181,19 +182,21 @@ class ReviewedRunner:
                               access="read-only", timeout=self.critic_timeout, **kwargs)
 
     def run(self, task: str, *, prompt: str | None = None, resume: "Resume | str | None" = None,
-            review: bool = True) -> ReviewedResult:
+            review: bool = True, critic_resume: str | None = None) -> ReviewedResult:
+        """critic_resume: a session of the critic's agent to review in (a pair's
+        partner reviews in the session where it discussed the work)."""
         chain = self._actor().run(task, prompt=prompt, resume=resume)
         result = ReviewedResult(chain, chains=[chain])
         critic = self.role.critic
         if not review or critic is None or not chain.ok:
             return result
 
-        critic_session: str | None = None
+        critic_session: str | None = critic_resume
         for round_no in range(1, self.role.critic_rounds + 1):
             self.notice(f"{self.role.name}: critic review {round_no}/{self.role.critic_rounds} "
                         f"by {critic.describe()}")
             report = result.chain.final_text or "(the agent gave no report)"
-            critic_prompt = (RECHECK_PROMPT.format(report=report) if critic_session
+            critic_prompt = (RECHECK_PROMPT.format(report=report) if critic_session and round_no > 1
                              else CRITIC_PROMPT.format(task=task.strip(), report=report))
             critic_chain = self._critic().run(critic_prompt, resume=critic_session)
             if not critic_chain.ok:
@@ -202,6 +205,7 @@ class ReviewedRunner:
                 self.notice(f"{self.role.name}: {why}; keeping the work as it is")
                 break
             critic_session = critic_chain.final.session_id if critic_chain.final else None
+            result.critic_session = critic_session
             parsed = parse_verdict(critic_chain.final_text)
             if parsed is None:
                 result.reviews.append(Review(round_no, critic, None, note="unreadable critic answer"))

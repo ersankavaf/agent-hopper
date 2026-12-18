@@ -166,6 +166,8 @@ class Reception:
         if role_name not in work_roles(self.cfg) or not task:
             return False, f"role must be one of {work_roles(self.cfg)} and task must not be empty"
         rc = self.cfg.roles[role_name]
+        if role_name == "lead" and rc.partner:
+            return self._pair(task, progress)
         resume = self.store.resume_for("roles", rc) if args.get("continue") else None
         cut = cut_off_session(self.opts.workdir, rc, task, subtask=False)
         prompt = None
@@ -210,6 +212,23 @@ class Reception:
         parts.append("")
         parts.append(reviewed.final_text or "(the agent gave no final message)")
         return chain.ok, "\n".join(parts)
+
+    def _pair(self, task: str, progress: mcpserver.Progress) -> tuple[bool, str]:
+        """A lead pair: both agents discuss the task, agree, and implement it
+        when they agree it should be done."""
+        from . import pair as pair_mod
+
+        def on_event(member, spec, event) -> None:
+            if event.kind == TOOL_CALL:
+                progress(f"🧠 {spec.provider}: {event.text[:150]}")
+
+        pair = pair_mod.Pair(self.cfg, self.providers, self.opts, on_notice=progress, on_event=on_event,
+                             on_impl_event=lambda spec, event: on_event(None, spec, event))
+        result = pair.turn(task)
+        head = f"🧠 lead pair ({' ⇄ '.join(result.members) or 'nobody available'})"
+        if result.implemented:
+            head += f"; implemented: {result.impl_status}"
+        return result.ok, f"{head}\n📂 discussion: {result.log}\n\n{result.answer}"
 
     def quota(self, args: dict[str, Any], progress: mcpserver.Progress) -> tuple[bool, str]:
         providers = list(self.providers.values())

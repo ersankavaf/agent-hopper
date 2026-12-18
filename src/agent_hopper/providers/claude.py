@@ -210,9 +210,9 @@ class ClaudeProvider(Provider):
 # that is not explicitly allowed, so a headless run never waits for a prompt.
 # Edit/Write are limited to the working directory by Claude Code itself.
 _ACCESS_FLAGS = {
-    "read-only": ["--permission-mode", "dontAsk", "--allowedTools", "Read Grep Glob"],
+    "read-only": ["--permission-mode", "dontAsk", "--allowedTools", "Read Grep Glob WebSearch WebFetch"],
     "workspace-write": ["--permission-mode", "dontAsk", "--allowedTools",
-                        "Read Grep Glob Edit Write NotebookEdit"],
+                        "Read Grep Glob WebSearch WebFetch Edit Write NotebookEdit"],
     "full": ["--permission-mode", "bypassPermissions"],
 }
 _LIMIT_HINTS = ("usage limit", "limit reached", "rate limit")

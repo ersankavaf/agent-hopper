@@ -189,6 +189,64 @@ aktör işi yapar ──▶ kritik inceler (salt okunur) ──▶ approve: bitt
   sağlayıcıysa uyarır).
 - `--no-review` kritiği atlar.
 
+## Lead çifti — uygulandı
+
+`pair.py`. `[roles.lead] partner = {...}` lead'i iki agent'tan oluşan bir çifte çevirir. A üyesi
+`[primary, *fallbacks]` zinciridir (kotası olan ilk agent) ve başkandır. B üyesi partnerdir.
+Ön yüz agent-hopper'ın kendi sohbetidir, bir modelin CLI'ı değil. Böylece hangi modelin kotası
+biterse bitsin sohbet açık kalır.
+
+Bir tur:
+
+| Adım | Kim | Erişim | Ne |
+|---|---|---|---|
+| propose | ikisi, paralel | salt okunur | kendi araştırması ve önerisi; sonunda `{"discuss", "act"}` |
+| review | ikisi, paralel | salt okunur | karşı önerinin eleştirisi ve güncel pozisyon; `{"agree", "act"}` |
+| agree | başkan (yoksa partner) | salt okunur | kullanıcıya ortak cevap; `{"next": "implement" \| "ask_user", "plan"}` |
+| implement | başkan, partner inceler | rolün `access`'i | `orchestrator.run_role`, `critic` = partner |
+
+- **Tartışmasız mesajlar:** İki üye de `discuss: false` derse review ve agree atlanır.
+- **Uygulama şartı:** `next == "implement"` olmalı, iki üye de `agree` ve `act` demiş olmalı.
+- **JSON satırı:** Her adımın cevabı Markdown'dır, sonunda bir satır JSON gelir. `split_meta` bu
+  satırı ayırır, kullanıcı sadece metni görür.
+- **Oturumlar:** Her üye bütün adımlarda kendi oturumunu sürdürür. Başkan uygulamayı tartıştığı
+  oturumda yapar (`resume`). Partner incelemeyi kendi oturumunda yapar: `ReviewedRunner.run`'a
+  bunun için `critic_resume` eklendi.
+- **Dil:** Ortak cevap ve uygulama raporu prompt'larına kullanıcının mesajı alıntılanır. Küçük
+  modeller oturumun başındaki dili unutup İngilizce yazıyordu.
+
+Kota:
+
+- Tartışma adımlarında üye zinciri `HandoverRunner` ile çalışır, yani ön kontrol ve iş sırasında
+  durdurma burada da geçerli. Tartışmada devir notu anlamsız olduğu için yazılan not silinir.
+- **Biri düşerse:** Önerisini yazamayan üye o turu kaçırır; diğerinin önerisi cevap olur.
+- **Sonraki tur:** Önceki turda dışarıda kalan üyenin kotası önce kontrol edilir (`_available`,
+  ücretsiz). Hâlâ yoksa diğeri baştan "tek başınasın" talimatıyla (`SOLO_PROPOSE`) çalışır.
+- **Uygulama sırasında:** Başkanın yedekleri önce partner, sonra zincirlerin geri kalanıdır.
+  Başkan düşerse işi tartışmayı bilen partner devralır.
+
+Senkron kalmak:
+
+- `.agent-hopper/pair/turns.jsonl` her turun isteğini, ortak cevabını ve uygulama sonucunu tutar.
+- `state.json`, her üye için oturumu ve "en son hangi turun sonucunu duydu" bilgisini (`seen`) tutar.
+- **Bir sonraki turda:** Her üyeye `seen`'den sonraki turların sonuçları verilir. Böylece partner
+  ortak cevabı ve uygulamayı, geri gelen üye de kaçırdığı turları öğrenir.
+- **Oturumu açılamayan üye:** Örneğin işi bir yedek yapacaksa son 6 tur verilir
+  (`HandoverRunner`'ın `fresh_prompt`'u).
+
+Giriş noktaları:
+
+- **Sohbet** (`chat.py`): Resepsiyonist yoksa ya da `/role lead` seçiliyse mesaj çifte gider.
+  `/details` son turun bütün tartışmasını gösterir, `/clear` çifti sıfırlar.
+- **`run --role lead`:** Tek bir tur çalıştırır.
+- **Resepsiyonistin `dispatch`'i:** Lead'e giden iş de çift olarak çalışır.
+
+Gerçek deneme (2026-12-18): Claude Haiku ve Codex Luna, ikisi de effort low.
+- "div sıfıra bölünce çökmesin" isteği: iki öneri, karşılıklı eleştiri, anlaşma. Haiku değişikliği
+  oturumunda uyguladı, Luna kendi oturumunda inceleyip onayladı. Toplam 53 sn.
+- "Sadece fikrinizi söyleyin" sorusu: Türkçe ortak cevap, iki alternatif ve iki soru geldi.
+  Dosyaya dokunulmadı.
+
 ## Kota dolunca devir (handover) — uygulandı
 
 `agent-hopper run` bir rolü config'ten çalıştırırken devir varsayılan olarak açık
@@ -256,8 +314,8 @@ Erişim seviyeleri (gerçek CLI'larla denendi):
 
 | `access` | Claude Code | Codex |
 |---|---|---|
-| `read-only` | `--permission-mode dontAsk --allowedTools "Read Grep Glob"` | `--sandbox read-only` |
-| `workspace-write` | `dontAsk` + `Read Grep Glob Edit Write NotebookEdit` | `--sandbox workspace-write` |
+| `read-only` | `--permission-mode dontAsk --allowedTools "Read Grep Glob WebSearch WebFetch"` | `--sandbox read-only` |
+| `workspace-write` | `dontAsk` + `Read Grep Glob WebSearch WebFetch Edit Write NotebookEdit` | `--sandbox workspace-write` |
 | `full` | `--permission-mode bypassPermissions` | `--sandbox danger-full-access` |
 
 - `dontAsk`, izin listesinde olmayan her aracı reddeder; headless agent asla
