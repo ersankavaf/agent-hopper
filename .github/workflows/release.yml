@@ -66,8 +66,8 @@ jobs:
 
   publish:
     needs: [check, build]
-    # Also when an optional build failed or never got a machine.
-    if: ${{ always() && needs.check.result == 'success' }}
+    # Also when an optional build failed or never got a machine, but not when the run was cancelled.
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

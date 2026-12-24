@@ -29,6 +29,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TARGETS = ("linux-x86_64", "linux-arm64", "macos-x86_64", "macos-arm64")  # what install.sh can ask for
 
 
 def run(*args: str, cwd: Path | None = None, capture: bool = False) -> str:
@@ -85,12 +86,15 @@ def main() -> int:
             if runs:
                 run("gh", "run", "download", str(runs[0]["databaseId"]), "--pattern", "build-*",
                     "--dir", str(assets / "ci"))
-                for built in (assets / "ci").rglob("agent-hopper-*.tar.gz"):
+                for built in list((assets / "ci").rglob("agent-hopper-*.tar.gz")):  # list first: we move them
                     if not (assets / built.name).exists():  # this machine's own build wins
                         shutil.move(str(built), assets / built.name)
                 shutil.rmtree(assets / "ci")
 
         builds = sorted(assets.glob("agent-hopper-*.tar.gz"))
+        missing = [t for t in TARGETS if not (assets / f"agent-hopper-{t}.tar.gz").exists()]
+        if missing:
+            raise SystemExit(f"{tag}: no build for {', '.join(missing)}; nothing was published")
         sums = "".join(f"{hashlib.sha256(b.read_bytes()).hexdigest()}  {b.name}\n" for b in builds)
         (assets / "SHA256SUMS").write_text(sums, encoding="utf-8")
         print(sums, end="")
