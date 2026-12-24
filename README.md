@@ -34,6 +34,17 @@ And start talking to it:
 agent-hopper
 ```
 
+### 🔄 Update
+
+Run the install line again. It replaces agent-hopper with the latest release and keeps your
+settings (`agent-hopper.toml`) and sessions:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | sh
+```
+
+`agent-hopper --version` shows the version you have; [CHANGELOG.md](CHANGELOG.md) says what changed.
+
 <details>
 <summary><b>No AI CLI yet?</b> Install Claude Code and Codex CLI first</summary>
 
@@ -54,7 +65,7 @@ first. Instructions from [Claude Code](https://code.claude.com/docs/en/setup) an
 </details>
 
 <details>
-<summary><b>More ways to install</b>: wget, one fixed version, uv or pipx, update, remove</summary>
+<summary><b>More ways to install</b>: wget, one fixed version, uv or pipx, remove</summary>
 
 No `curl`? The same with `wget`:
 
@@ -74,8 +85,8 @@ With Python 3.11+, as a Python tool:
 uv tool install git+https://github.com/ersankavaf/agent-hopper
 ```
 
-- **Update:** run the install line again. `agent-hopper --version` shows what you have, and
-  [CHANGELOG.md](CHANGELOG.md) what changed.
+- **Update** an install made with uv: `uv tool upgrade agent-hopper` (with pipx:
+  `pipx upgrade agent-hopper`).
 - **What it installs:** the prebuilt agent-hopper for your machine (it brings its own Python),
   checked against the release's SHA256SUMS, in `~/.local/share/agent-hopper`, with the command in
   `~/.local/bin`.
