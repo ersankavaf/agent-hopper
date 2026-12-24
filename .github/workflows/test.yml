@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/ruff-action@v4
+      - uses: astral-sh/ruff-action@v4.1.0
         with:
           args: check src tests
 
@@ -46,7 +46,7 @@ jobs:
     container: ${{ matrix.container }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
       # A standalone Python (PyInstaller needs one built with a shared library).
       - run: uvx --python 3.13 --from pyinstaller python packaging/build.py
         env:

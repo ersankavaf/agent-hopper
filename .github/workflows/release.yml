@@ -48,7 +48,7 @@ jobs:
     container: ${{ matrix.container }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
       # A standalone Python (PyInstaller needs one built with a shared library).
       - run: uvx --python 3.13 --from pyinstaller python packaging/build.py
         env:
