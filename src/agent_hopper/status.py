@@ -35,7 +35,7 @@ QUOTA_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") /
 QUOTA_REFRESH_S = 180
 
 ROLE_ICONS = {"receptionist": "💁", "lead": "🧠", "mid": "👷", "simple": "⚡", "partner": "🤝"}
-STATE_ICONS = {"running": "⏳", "done": "✅", "failed": "❌", "quota": "🛑", "stopped": "⏹️"}
+STATE_ICONS = {"running": "⏳", "done": "✅", "failed": "❌", "quota": "🛑", "stopped": "⛔"}
 SHORT = {"antigravity": "agy"}
 
 # ------------------------------------------------------------------------ jobs

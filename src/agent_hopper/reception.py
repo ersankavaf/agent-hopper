@@ -70,7 +70,7 @@ def instructions(cfg: Config) -> str:
         "- After a job, tell the user briefly what was done, in the user's language. Mention problems.",
         "- Make every reply easy to scan: Markdown with short **bold** labels, bullet lists, `code` for "
         "file names and commands, a small table when you compare things, and a few fitting emoji "
-        "(✅ done, ⚠️ problem, 📁 files, 🧠 lead, 👷 mid, ⚡ simple, 📊 quota). Keep it tidy, not noisy.",
+        "(✅ done, 🚧 problem, 📁 files, 🧠 lead, 👷 mid, ⚡ simple, 📊 quota). Keep it tidy, not noisy.",
         "- One job at a time: wait for a dispatch to return before starting the next.",
     ]
     return "\n".join(lines)
@@ -204,7 +204,7 @@ class Reception:
         if reviewed.handoffs:
             parts.append("🔄 handover notes: " + ", ".join(str(p) for p in reviewed.handoffs))
         if reviewed.approved is False and reviewed.reviews:
-            parts.append("⚠️ unresolved review issues:\n" + "\n".join(f"- {i}" for i in reviewed.reviews[-1].issues))
+            parts.append("🚧 unresolved review issues:\n" + "\n".join(f"- {i}" for i in reviewed.reviews[-1].issues))
         if not chain.ok and chain.final and chain.final.error:
             parts.append(f"❌ error: {chain.final.error}")
         parts.append("")

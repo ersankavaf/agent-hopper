@@ -9,6 +9,9 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+- Two icons that GNOME Terminal (Ubuntu's default) draws narrower than other terminals are
+  replaced, so text after them no longer overlaps there; a test keeps new icons safe.
+
 ## 0.2.0
 
 - A lead pair's partner can have fallbacks too: `partner_fallbacks` in `[roles.lead]`.
