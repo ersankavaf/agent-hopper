@@ -1,4 +1,7 @@
-"""`agent-hopper init`: build a setup file, interactively or from defaults.
+"""`agent-hopper configure` (or `init`): build a setup file by asking questions.
+
+Two setups: a lead pair (two strong models that think every request through
+together, the recommended one) or a team (receptionist, lead, mid, simple).
 
 Everything provider-specific (model lists, recommended models per role) comes
 from the provider plugins, so the wizard works for any provider installed.
@@ -78,7 +81,7 @@ def _choose_model(provider: Provider, tier: str, ask: Ask, say: Say) -> AgentSpe
     return AgentSpec(provider.name, model, effort)
 
 
-def _yes(answer: str) -> bool:
+def yes(answer: str) -> bool:
     return answer.strip().lower() in ("y", "yes", "e", "evet")
 
 
@@ -115,7 +118,7 @@ def interactive(providers: dict[str, Provider], ask: Ask, say: Say) -> Config:
         fallbacks = [_spec(p, tier) for p in others]
         if fallbacks:
             say("    fallbacks when quota runs low: " + "; ".join(f.describe() for f in fallbacks))
-            if not _yes(ask("    use these fallbacks? (y/n)", "y")):
+            if not yes(ask("    use these fallbacks? (y/n)", "y")):
                 fallbacks = []
 
         access = None
@@ -128,7 +131,7 @@ def interactive(providers: dict[str, Provider], ask: Ask, say: Say) -> Config:
 
         critic, rounds = None, 2
         if tier in ROLES_WITH_CRITIC:
-            want = _yes(ask("    add a critic that reviews this role's work? (y/n)",
+            want = yes(ask("    add a critic that reviews this role's work? (y/n)",
                             "y" if tier == "lead" and others else "n"))
             if want:
                 critic_provider = pick_provider("    critic provider", (others[0] if others else provider).name)
@@ -147,3 +150,122 @@ def interactive(providers: dict[str, Provider], ask: Ask, say: Say) -> Config:
                             "switch_remaining")
     return Config(providers={n: ProviderSettings() for n in active}, roles=roles,
                   handover=HandoverRules(wrap_up_remaining=wrap, switch_remaining=switch, windows=h.windows))
+
+
+# ------------------------------------------------------------ guided setup
+
+SETUPS = (
+    ("pair", "Lead pair (recommended): you talk to one lead made of two strong models. Both think "
+             "every request through, check each other, and one does the work."),
+    ("team", "Team: a cheap receptionist routes each request to a lead, mid or simple agent."),
+)
+
+ACCESS_HELP = {
+    "read-only": "may read files, never change them",
+    "workspace-write": "may edit files in the project folder (asks before other commands)",
+    "full": "may run any command (tests, training, ffmpeg) without asking",
+}
+
+
+def choose(ask: Ask, say: Say, question: str, options: list[tuple[str, str]], default: str,
+           *, free_text: bool = False) -> str:
+    """A numbered question. The answer is a number, an option's value, or
+    (with free_text) any other value, such as a model the list does not know."""
+    say(question)
+    for i, (value, label) in enumerate(options, 1):
+        mark = "*" if value == default else " "
+        say(f"  {mark}{i}. {value}" + (f"  - {label}" if label else ""))
+    hint = "number" + (", name or your own" if free_text else " or name")
+    while True:
+        answer = ask(f"  choose ({hint})", default).strip() or default
+        if answer.isdigit():
+            if 1 <= int(answer) <= len(options):
+                return options[int(answer) - 1][0]
+            say(f"  pick a number from 1 to {len(options)}")
+            continue
+        if answer in (v for v, _ in options) or (free_text and answer):
+            return answer
+        say(f"  '{answer}' is not one of the choices")
+
+
+def _pick_agent(ask: Ask, say: Say, providers: dict[str, Provider], label: str,
+                default: AgentSpec | None) -> AgentSpec:
+    names = list(providers)
+    name = choose(ask, say, f"\n{label}: which subscription?",
+                  [(n, _label(providers[n])) for n in names],
+                  default.provider if default and default.provider in providers else names[0])
+    provider = providers[name]
+    rec = provider.recommend("lead")
+    same = default if default and default.provider == name else None
+    models = provider.list_models() or []
+    model_default = (same.model if same else None) or (rec.model if rec else None) or (models[0].id if models else "")
+    options = [(m.id, m.description or m.display_name) for m in models]
+    if model_default and model_default not in (v for v, _ in options):
+        options.insert(0, (model_default, "current setting"))
+    if options:
+        model = choose(ask, say, f"{label}: which model? (any model name the CLI accepts works too)",
+                       options, model_default, free_text=True)
+    else:
+        model = ask(f"{label}: model (empty = the CLI's default)", model_default or "").strip()
+    info = next((m for m in models if m.id == model), None)
+    efforts = list(info.efforts) if info and info.efforts else []
+    effort_default = (same.effort if same and same.model == model else None) or (rec.effort if rec else None) \
+        or (info.default_effort if info else None) or (efforts[-1] if efforts else "")
+    if effort_default and efforts and effort_default not in efforts:
+        effort_default = efforts[-1]
+    if efforts:
+        effort = choose(ask, say, f"{label}: how hard should it think?", [(e, "") for e in efforts], effort_default)
+    else:
+        effort = ask(f"{label}: effort (empty = the CLI's default)", effort_default or "").strip()
+    return AgentSpec(name, model or None, effort or None)
+
+
+def _label(provider: Provider) -> str:
+    return provider.display_name + ("" if provider.supports_lead_cli else "  (no own CLI as the lead: you talk "
+                                                                         "to it through agent-hopper chat)")
+
+
+def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config | None = None) -> Config:
+    """The setup questions. `current` (the file being replaced) gives the defaults."""
+    if not providers:
+        raise ConfigError("no provider CLI is installed; install one first, such as Claude Code or Codex "
+                          "(see: agent-hopper providers)")
+    # Providers that can open their own CLI as the lead (Claude Code, Codex) come first.
+    providers = dict(sorted(providers.items(), key=lambda kv: not kv[1].supports_lead_cli))
+    say("Subscriptions found on this machine: " + ", ".join(f"{p.display_name} ({n})" for n, p in providers.items()))
+    old_lead = current.roles.get("lead") if current else None
+    setup = choose(ask, say, "\nWhich setup?", list(SETUPS),
+                   "team" if current and "receptionist" in current.roles else "pair")
+    if setup == "team":
+        say("")
+        return interactive(providers, ask, say)
+    if len(providers) < 2:
+        say("\nOnly one subscription is installed: both members of the pair will use it. "
+            "Install a second CLI (such as Codex) for two different models.")
+
+    chair = _pick_agent(ask, say, providers, "Lead (writes the answer and does the work)",
+                        old_lead.primary if old_lead else None)
+    others = {n: p for n, p in providers.items() if n != chair.provider} or providers
+    partner_default = old_lead.partner if old_lead and old_lead.partner else None
+    if partner_default is None and chair.provider in others:  # one provider only
+        partner_default = chair
+    partner = _pick_agent(ask, say, {**others, **providers},  # the other subscription first
+                          "Partner (thinks it through with the lead and checks the result)",
+                          partner_default or AgentSpec(next(iter(others))))
+
+    access = choose(ask, say, "\nWhat may they do in your project?",
+                    [(a, ACCESS_HELP[a]) for a in ACCESS_LEVELS],
+                    (old_lead.access if old_lead and old_lead.access else "workspace-write"))
+    rounds_default = str(old_lead.critic_rounds if old_lead else 2)
+    while True:
+        rounds = ask("\nHow many times may the partner send the work back for fixes? (1-10)", rounds_default).strip()
+        if rounds.isdigit() and 1 <= int(rounds) <= 10:
+            break
+        say("  a number from 1 to 10, please")
+
+    handover = current.handover if current else HandoverRules()
+    used = dict.fromkeys([chair.provider, partner.provider])
+    return Config(providers={n: (current.providers.get(n) if current and n in current.providers else None)
+                             or ProviderSettings() for n in used},
+                  roles={"lead": RoleConfig("lead", chair, [], None, int(rounds), access, partner)},
+                  handover=handover)

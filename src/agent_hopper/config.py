@@ -6,7 +6,7 @@ File format is TOML. Looked up in this order:
   3. ./agent-hopper.toml           (per project)
   4. ~/.config/agent-hopper/config.toml (per user)
 
-Example (see `agent-hopper init` to generate one):
+Example (see `agent-hopper configure` to generate one):
 
     version = 1
 
@@ -398,7 +398,9 @@ def render(config: Config) -> str:
     ]
 
     for role in config.roles.values():
-        out.append(f"# {role.name}: {ROLES[role.name]}")
+        about = ("a pair of two models: both think every request through, the first one does the work "
+                 "and its partner checks the result") if role.partner else ROLES[role.name]
+        out.append(f"# {role.name}: {about}")
         out.append(f"[roles.{role.name}]")
         out.append(f"provider = {_q(role.primary.provider)}")
         if role.primary.model:

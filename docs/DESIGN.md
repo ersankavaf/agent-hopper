@@ -74,8 +74,11 @@ critic_rounds = 2
   (listeler eskiyebilir; son sözü CLI söyler).
 - Uyarılar: yedeği olmayan rol (devredemez), primary ile aynı sağlayıcıdaki
   yedek (aynı kotayı paylaşır), aktörle aynı sağlayıcıdaki kritik.
-- `agent-hopper init` sihirbazı modelleri plugin'lerden canlı listeler ve
-  her rol için önerilen modeli varsayılan yapar; `--defaults` soru sormadan üretir.
+- `agent-hopper configure` (eski adıyla `init`) önce düzeni sorar: lead çifti (önerilen) ya da
+  ekip. Seçenekler numaralıdır; modeller plugin'lerden canlı listelenir, listede olmayan bir model
+  adı da yazılabilir. Kendi CLI'ında lead olabilen sağlayıcılar (Claude Code, Codex) öne gelir.
+  Klasörde bir `agent-hopper.toml` varsa değerleri varsayılan olur; özet gösterilir, onaydan sonra
+  yazılır ve eski dosya `.bak` olarak kalır. `--defaults` soru sormadan üretir.
 
 ## Akış
 

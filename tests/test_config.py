@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import tempfile
@@ -181,6 +182,70 @@ class FindConfigTests(unittest.TestCase):
                 os.environ["AGENT_HOPPER_CONFIG"] = "/tmp/env.toml"
                 self.assertEqual(config.find_config(cwd=Path(d)), Path("/tmp/env.toml"))
                 self.assertEqual(config.find_config("x.toml", cwd=Path(d)), Path("x.toml"))
+
+
+class GuidedSetupTests(unittest.TestCase):
+    """`agent-hopper configure`: the lead-pair questions."""
+
+    def run_guided(self, answers, current=None):
+        feed = iter(answers)
+        said = []
+        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append, current)
+        return cfg, said
+
+    def test_enter_everywhere_gives_a_pair_of_the_two_subscriptions(self):
+        cfg, _ = self.run_guided([""] * 9)
+        lead = cfg.roles["lead"]
+        self.assertEqual(list(cfg.roles), ["lead"])
+        self.assertEqual(lead.primary, AgentSpec("alpha", "big", "high"))
+        self.assertEqual(lead.partner, AgentSpec("beta", "big", "high"))
+        self.assertEqual((lead.access, lead.critic_rounds, lead.fallbacks, lead.critic),
+                         ("workspace-write", 2, [], None))
+        self.assertFalse([i for i in validate(cfg, PROVIDERS) if i.level == "error"])
+        self.assertEqual(config.parse(tomllib.loads(config.render(cfg))).roles["lead"], lead)
+
+    def test_numbers_names_and_a_model_the_list_does_not_know(self):
+        cfg, said = self.run_guided([
+            "1",                 # pair
+            "2", "my-model", "",  # lead: beta, its own model name, effort default
+            "alpha", "9", "1", "low",  # partner: alpha, 9 is out of range so asked again, big, low
+            "3",                 # full access
+            "x", "5",            # rounds: asked again
+        ])
+        lead = cfg.roles["lead"]
+        self.assertEqual(lead.primary, AgentSpec("beta", "my-model", "high"))
+        self.assertEqual(lead.partner, AgentSpec("alpha", "big", "low"))
+        self.assertEqual((lead.access, lead.critic_rounds), ("full", 5))
+        self.assertIn("  pick a number from 1 to 2", said)
+
+    def test_an_existing_file_gives_the_defaults(self):
+        current = config.parse(tomllib.loads(config.render(config.Config(
+            providers={"alpha": config.ProviderSettings(), "beta": config.ProviderSettings()},
+            roles={"lead": config.RoleConfig("lead", AgentSpec("beta", "small", "low"), critic_rounds=3,
+                                             access="full", partner=AgentSpec("alpha", "small", "medium"))},
+            handover=config.HandoverRules(wrap_up_remaining=0.2, switch_remaining=0.1)))))
+        cfg, _ = self.run_guided([""] * 9, current)
+        lead = cfg.roles["lead"]
+        self.assertEqual(lead.primary, AgentSpec("beta", "small", "low"))
+        self.assertEqual(lead.partner, AgentSpec("alpha", "small", "medium"))
+        self.assertEqual((lead.access, lead.critic_rounds, cfg.handover.wrap_up_remaining), ("full", 3, 0.2))
+
+    def test_configure_asks_before_replacing_a_file_and_keeps_a_backup(self):
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / "agent-hopper.toml"
+            target.write_text(GOOD, encoding="utf-8")
+            args = cli.build_parser().parse_args(["configure", "--path", str(target)])
+            with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
+                    mock.patch("builtins.input", side_effect=[""] * 9 + ["n"]), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(args.func(args), 1)
+            self.assertEqual(target.read_text(encoding="utf-8"), GOOD)
+            with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
+                    mock.patch("builtins.input", side_effect=[""] * 10), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(args.func(args), 0)
+            self.assertEqual((Path(d) / "agent-hopper.toml.bak").read_text(encoding="utf-8"), GOOD)
+            self.assertIsNotNone(config.load(target).roles["lead"].partner)
 
 
 class WizardTests(unittest.TestCase):

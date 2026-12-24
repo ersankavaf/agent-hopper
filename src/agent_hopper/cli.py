@@ -3,7 +3,7 @@
   agent-hopper                 talk to the receptionist in its own CLI (Claude Code, Codex, ...)
   agent-hopper chat            the same in agent-hopper's own simple chat
   agent-hopper run "task"      one task, headless
-  agent-hopper init            create the team setup file
+  agent-hopper configure       set up this folder by answering a few questions
   agent-hopper config check    validate it
   agent-hopper quota           remaining quota per provider
 """
@@ -186,18 +186,37 @@ def _print_issues(issues: list[config_mod.Issue]) -> None:
 
 def cmd_init(args: argparse.Namespace) -> int:
     target = Path(args.path) if args.path else (config_mod.USER_CONFIG if args.user else Path(config_mod.FILE_NAME))
-    if target.exists() and not args.force:
+    if target.exists() and args.defaults and not args.force:
         display.error(f"{target} already exists (use --force to overwrite)")
         return 2
+    current = None
+    if target.exists() and not args.defaults:
+        try:
+            current = config_mod.load(target)
+            display.notice(f"{target} exists: its settings are the defaults, and nothing is written until you say so")
+        except config_mod.ConfigError as exc:
+            display.notice(f"{target} exists but cannot be read ({exc}); starting from scratch")
     providers = _installed_providers()
+
+    def ask(prompt: str, default: str) -> str:
+        answer = input(f"{prompt} [{default}]: " if default else f"{prompt}: ")
+        return answer if answer.strip() else default
+
     try:
         if args.defaults:
             cfg = wizard.default_config(providers, lead=args.lead)
         else:
-            def ask(prompt: str, default: str) -> str:
-                answer = input(f"{prompt} [{default}]: " if default else f"{prompt}: ")
-                return answer if answer.strip() else default
-            cfg = wizard.interactive(providers, ask, print)
+            cfg = wizard.guided(providers, ask, print, current)
+        cfg.path = target
+        issues = config_mod.validate(cfg, providers)
+        if not args.defaults:
+            print()
+            _summary(cfg)
+            _print_issues(issues)
+            print()
+            if not wizard.yes(ask(f"Write this to {target}? (y/n)", "y")):
+                display.notice("nothing written")
+                return 1
     except config_mod.ConfigError as exc:
         display.error(str(exc))
         return 2
@@ -206,11 +225,17 @@ def cmd_init(args: argparse.Namespace) -> int:
         display.notice("aborted, nothing written")
         return 130
 
-    issues = config_mod.validate(cfg, providers)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        backup = target.with_name(target.name + ".bak")
+        backup.write_bytes(target.read_bytes())
+        display.notice(f"the old file is kept as {backup}")
     target.write_text(config_mod.render(cfg), encoding="utf-8")
     display.success(f"wrote {target}")
-    _print_issues(issues)
+    if args.defaults:
+        _print_issues(issues)
+    if "lead" in cfg.roles and cfg.roles["lead"].partner and "receptionist" not in cfg.roles:
+        print("Start it in that folder with: agent-hopper   (agent-hopper -c continues the last session)")
     return 1 if any(i.level == "error" for i in issues) else 0
 
 
@@ -248,11 +273,11 @@ def _summary(cfg: config_mod.Config) -> None:
 def cmd_config(args: argparse.Namespace) -> int:
     if args.action == "path":
         found = config_mod.find_config(args.config)
-        print(found if found else "no config (create one with: agent-hopper init)")
+        print(found if found else "no config (create one with: agent-hopper configure)")
         return 0 if found else 1
     cfg = _load_config(args)
     if cfg is None:
-        display.error("no config found; create one with: agent-hopper init")
+        display.error("no config found; create one with: agent-hopper configure")
         return 1
     if args.action == "show":
         _summary(cfg)
@@ -362,7 +387,7 @@ def _run_options(args: argparse.Namespace) -> orchestrator.RunOptions:
 def _checked_config(args: argparse.Namespace) -> config_mod.Config:
     cfg = _load_config(args)
     if cfg is None:
-        raise SystemExit("error: no config found; pass --provider or create one with: agent-hopper init")
+        raise SystemExit("error: no config found; pass --provider or create one with: agent-hopper configure")
     errors = [i for i in config_mod.validate(cfg) if i.level == "error"]
     if errors:
         for issue in errors:
@@ -481,6 +506,16 @@ def cmd_mcp_delegate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_init_parser(sub, name: str, helptext: str) -> None:
+    i = sub.add_parser(name, help=helptext)
+    i.add_argument("--defaults", action="store_true", help="no questions: use recommended settings")
+    i.add_argument("--lead", metavar="PROVIDER", help="with --defaults: provider that runs the roles")
+    i.add_argument("--path", help=f"where to write (default: ./{config_mod.FILE_NAME})")
+    i.add_argument("--user", action="store_true", help=f"write the per-user file {config_mod.USER_CONFIG}")
+    i.add_argument("--force", action="store_true", help="with --defaults: overwrite an existing file")
+    i.set_defaults(func=cmd_init)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-hopper", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -492,7 +527,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "conversation, every role's agent session and jobs that were cut off)")
     parser.add_argument("--no-status", action="store_true",
                         help="plain `agent-hopper`: no live status line in the receptionist's CLI")
-    sub = parser.add_subparsers(dest="command", metavar="{chat,run,init,config,quota,providers}")
+    sub = parser.add_subparsers(dest="command", metavar="{configure,chat,run,config,quota,providers}")
 
     ch = sub.add_parser("chat", help="agent-hopper's own chat with the receptionist (plain `agent-hopper` "
                                      "opens the receptionist's own CLI instead)")
@@ -503,13 +538,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="continue the last chat in this folder")
     ch.set_defaults(func=cmd_chat)
 
-    i = sub.add_parser("init", help="create a setup file (interactive)")
-    i.add_argument("--defaults", action="store_true", help="no questions: use recommended settings")
-    i.add_argument("--lead", metavar="PROVIDER", help="with --defaults: provider that runs the roles")
-    i.add_argument("--path", help=f"where to write (default: ./{config_mod.FILE_NAME})")
-    i.add_argument("--user", action="store_true", help=f"write the per-user file {config_mod.USER_CONFIG}")
-    i.add_argument("--force", action="store_true", help="overwrite an existing file")
-    i.set_defaults(func=cmd_init)
+    for name, helptext in (("configure", "set up agent-hopper for this folder by answering a few questions"),
+                           ("init", "same as configure")):
+        _add_init_parser(sub, name, helptext)
 
     r = sub.add_parser("run", help="run one agent headless and stream what it does")
     r.add_argument("prompt", nargs="?", help="the task; '-' reads it from stdin")

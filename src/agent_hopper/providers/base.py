@@ -160,7 +160,7 @@ class Provider(ABC):
 
     def recommend(self, tier: str) -> Recommendation | None:
         """A sensible default model/effort for a role ("lead", "mid", ...).
-        Used by `agent-hopper init`. None means "use the CLI's default"."""
+        Used by `agent-hopper configure`. None means "use the CLI's default"."""
         return None
 
     def check_agent(self, model: str | None, effort: str | None) -> list[AgentCheck]:
