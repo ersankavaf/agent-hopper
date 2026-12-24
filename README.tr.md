@@ -1,82 +1,145 @@
-# agent-hopper
+<div align="center">
+
+# 🐇 agent-hopper
+
+**Zaten ödediğin AI abonelikleri, tek bir ekip olarak.**
+
+Claude Code, Codex CLI ve diğerleri birer rol alır, paralel ve kendi başlarına düşünür,<br>
+sana bir şey gelmeden önce birbirlerinin işini kontrol eder.
 
 [![test](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+[![release](https://img.shields.io/github/v/release/ersankavaf/agent-hopper?color=blue)](https://github.com/ersankavaf/agent-hopper/releases/latest)
+![platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-[English](README.md)
+[English](README.md) · **Türkçe**
 
-**Zaten abone olduğun AI kodlama agent'larını tek bir ekipte çalıştır.** agent-hopper her agent'ına
-(Claude Code, Codex CLI, Qwen Code, ...) bir rol verir, onları birbirlerinin işini görmeden paralel
-çalıştırır ve sana bir şey gelmeden önce birbirlerini kontrol ettirir.
+</div>
 
-- **Agent'ları rollere tek bir dosyada ata.** Her role istediğin sağlayıcı, model ve effort,
-  yedekleriyle. Ekibi `agent-hopper.toml`'u düzenleyerek ya da `agent-hopper configure` ile değiştir.
-- **Önce bağımsız çalışma, sonra çapraz kontrol.** Lead çiftinde farklı sağlayıcılardan iki model
-  her isteği önce kendi başına, paralel araştırır; sonra birbirinin önerisini okuyup eleştirir ve
-  tek bir cevapta anlaşır: alternatifler ve hâlâ farklı düşündükleri yerle birlikte. Biri işi yapar,
-  diğeri sonucu kontrol eder: çıktılar, test sonuçları, metrikler.
-- **Kota bitince durmaz.** Bir abonelik bitmek üzereyken iş, devir notuyla başka bir agent'a geçer;
-  kota geri gelince geri döner.
-- **Kendi CLI'ların, kendi girişlerin.** Her agent sağlayıcının değiştirilmemiş resmi CLI'ıdır ve
-  senin hesabınla girişlidir; yani senin aboneliğini ve alışık olduğun arayüzü kullanır.
-  agent-hopper giriş bilgilerine hiç dokunmaz.
+## ⚡ Kurulum
 
-```
-sen ──► lead çifti ──► Claude Opus ─┐  kendi başlarına, paralel öneri
-                     └► GPT Astra  ─┤  birbirinin önerisini inceleme
-                                    └► tek ortak cevap ──► işi Opus yapar ──► sonucu Astra kontrol eder
-```
-
-İki düzen:
-
-- **Lead çifti** (önerilen): lead'le onun kendi CLI'ında (ör. Claude Code) konuşursun; her mesajın
-  başka bir sağlayıcıdan olan partnerine de gider.
-- **Ekip:** Ucuz bir resepsiyonist her isteği lead, orta ya da basit bir agent'a yollar; her birinin
-  kendi sağlayıcısı ve modeli vardır, istersen başka bir sağlayıcıdan kritik de.
-
-Sağlayıcılar: **Claude Code** (`claude`), **OpenAI Codex CLI** (`codex`), **Qwen Code** (`qwen`),
-**Google Antigravity CLI** (`agy`), **Meta Muse Code** (`muse`), ve [plugin](docs/PLUGINS.md)
-olarak daha fazlası.
-
-Durum: erken aşama (0.x), yazarı her gün kullanıyor. macOS'ta denendi; CI testleri Ubuntu ve
-macOS'ta çalıştırır.
-
-## Hızlı başlangıç
-
-En az bir AI CLI'ı kurulu ve girişli olmalı (çift için iki tane: ör. Claude Code ve Codex CLI).
-agent-hopper onların aboneliğini kullanır, hiçbir key istemez.
+Linux ya da macOS. Python, `sudo` ya da API key gerekmez.
 
 ```bash
-# 1. kur (Linux ve macOS; Python, uv ya da sudo gerekmez)
 curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | sh
-
-# 2. proje klasöründe birkaç soruyu cevapla; agent-hopper.toml dosyasını yazar
-cd ~/projem
-agent-hopper configure
-
-# 3. başlat
-agent-hopper          # lead'in kendi CLI'ını açar (ör. Claude Code)
-agent-hopper -c       # sonra: kaldığın yerden devam
 ```
 
-Kurulum betiği bilgisayarına uygun hazır agent-hopper'ı son sürümden indirir, sürümün checksum'ıyla
-doğrular ve sadece senin kullanıcın için kurar (`~/.local/share/agent-hopper`, komut
-`~/.local/bin` içinde). `curl` ya da `wget`, hangisi varsa onunla çalışır. Güncellemek için aynı
-satırı tekrar çalıştır; `agent-hopper --version` hangi sürümün kurulu olduğunu gösterir. Bir
-sürümde kalmak için: `curl -fsSL .../install.sh | AGENT_HOPPER_VERSION=0.2.0 sh`. Kaldırmak için
-o iki yolu sil. Her sürümde neyin değiştiği [CHANGELOG.md](CHANGELOG.md) dosyasında.
+Sonra proje klasöründe ekibini seç (Enter önerileri kabul eder):
 
-Python 3.11+ varsa Python aracı olarak da kurabilirsin:
-`uv tool install git+https://github.com/ersankavaf/agent-hopper` (ya da `pipx install ...`).
+```bash
+agent-hopper configure
+```
 
-`agent-hopper configure` sana hangi düzeni istediğini (çift ya da ekip), her üyenin hangi abonelik
-ve modeli kullanacağını, ne kadar düşüneceğini ve projende neler yapabileceğini sorar. Varsayılanlar
-bilgisayarında kurulu sağlayıcılardan ya da mevcut `agent-hopper.toml`'undan gelir; dosyayı
-değiştirirsen eskisi `agent-hopper.toml.bak` olarak kalır. Elle yazdığın bir dosyayı
-`agent-hopper config check` kontrol eder.
+Ve konuşmaya başla:
 
-## Lead çifti: iki model birlikte düşünür
+```bash
+agent-hopper
+```
+
+<details>
+<summary><b>Henüz AI CLI'ın yok mu?</b> Önce Claude Code ve Codex CLI'ı kur</summary>
+
+agent-hopper resmi CLI'ları **senin kendi** hesabın ve planınla çalıştırır.
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+```bash
+curl -fsSL https://chatgpt.com/codex/install.sh | sh
+```
+
+Sonra `claude` ve `codex`'i birer kez çalıştırıp giriş yap. Temiz bir Ubuntu'da önce
+`sudo apt install -y curl`. Kaynak: [Claude Code](https://code.claude.com/docs/en/setup) ve
+[Codex CLI](https://github.com/openai/codex).
+
+</details>
+
+<details>
+<summary><b>Diğer kurulum yolları</b>: wget, sabit bir sürüm, uv ya da pipx, güncelleme, kaldırma</summary>
+
+`curl` yoksa aynısı `wget` ile:
+
+```bash
+wget -qO- https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | sh
+```
+
+Bir sürümde kalmak için:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | AGENT_HOPPER_VERSION=0.2.0 sh
+```
+
+Python 3.11+ varsa, Python aracı olarak:
+
+```bash
+uv tool install git+https://github.com/ersankavaf/agent-hopper
+```
+
+- **Güncelleme:** kurulum satırını tekrar çalıştır. Kurulu sürümü `agent-hopper --version`, neyin
+  değiştiğini [CHANGELOG.md](CHANGELOG.md) gösterir.
+- **Ne kurar:** bilgisayarına uygun hazır agent-hopper'ı (kendi Python'u içinde), sürümün
+  SHA256SUMS'ıyla doğrulayıp `~/.local/share/agent-hopper` içine; komut `~/.local/bin` içinde.
+- **Kaldırma:** o iki yolu sil.
+
+</details>
+
+## 🤝 Nasıl çalışır
+
+Tek bir **lead**'le konuşursun. Arkasında farklı şirketlerden iki model vardır:
+
+```mermaid
+flowchart LR
+    you(["🧑 Sen"]) -->|tek mesaj| opus["🧠 Claude Opus<br/><i>lead</i>"]
+    you -->|aynı mesaj| astra["🤝 GPT Astra<br/><i>partner</i>"]
+    opus -->|kendi önerisi| review{{"🔍 birbirinin önerisini<br/>okur ve eleştirir"}}
+    astra -->|kendi önerisi| review
+    review --> answer(["💬 tek ortak cevap<br/>+ alternatifler"])
+    answer --> work["🛠️ işi Opus yapar"]
+    work --> check["✅ sonucu Astra kontrol eder<br/>testler · çıktılar · metrikler"]
+    check --> you
+```
+
+1. **Önce bağımsız:** ikisi de isteğini kendi başına, paralel ve birbirini görmeden araştırır.
+2. **Çapraz kontrol:** her biri diğerinin önerisini okur ve eleştirir.
+3. **Tek cevap:** önerdikleri yolu, alternatifleri ve hâlâ ayrıldıkları yeri alırsın.
+4. **İş, sonra doğrulama:** biri işi yapar, diğeri gerçek sonucu kontrol eder.
+
+## ✨ Neden agent-hopper
+
+|  |  |
+| --- | --- |
+| 🎭 **Her agent, her rol** | Her rolün sağlayıcısını, modelini ve effort'unu tek bir dosyada seç ya da `configure` sorsun. |
+| 🔀 **Bir değil, iki görüş** | Farklı şirketlerin modelleri farklı hatalar yapar, o yüzden birbirlerininkini yakalar. |
+| 🔋 **Kotada takılmaz** | Bir abonelik bitmek üzereyken iş bağlamıyla birlikte devam eder, sonra geri döner. |
+| 🔐 **Kendi CLI'ların, kendi girişlerin** | Her agent sağlayıcının değiştirilmemiş kendi CLI'ıdır. agent-hopper giriş bilgilerine dokunmaz. |
+
+## 🧩 Desteklenen CLI'lar
+
+| CLI | Konuştuğun lead olarak | Partner, yedek ya da ekip üyesi olarak |
+| --- | :---: | :---: |
+| **Claude Code** (`claude`) | ✅ | ✅ |
+| **OpenAI Codex CLI** (`codex`) | ✅ | ✅ |
+| **Qwen Code** (`qwen`) | agent-hopper'ın sohbetinde | ✅ |
+| **Google Antigravity CLI** (`agy`) | agent-hopper'ın sohbetinde | ✅ |
+| **Meta Muse Code** (`muse`) | agent-hopper'ın sohbetinde | ✅ |
+
+Yenileri [plugin](docs/PLUGINS.md) olarak eklenebilir.
+
+## 💬 Günlük kullanım
+
+| Yaz | Ne olur |
+| --- | --- |
+| `agent-hopper` | Lead'in kendi CLI'ı açılır (ör. Claude Code). Her mesajın partnere de gider. |
+| `solo: ...` | Bu mesaj sadece lead'de kalır: daha hızlı ve ucuz. |
+| `agent-hopper -c` | Kaldığın yerden, iki üyenin oturumlarıyla devam. |
+| `agent-hopper configure` | Ekibi değiştir. Seçerken her aboneliğin kotasını gösterir. |
+| `agent-hopper quota` | Bütün aboneliklerin canlı kotası. |
+
+## 📖 Ayrıntılar
+
+<details>
+<summary><b>Lead çifti, adım adım</b></summary>
 
 Lead'e bir `partner` verince lead iki modelden oluşur ([examples/pair.toml](examples/pair.toml)):
 
@@ -91,84 +154,61 @@ partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
 # partner_fallbacks = [{ provider = "antigravity", model = "gemini-helium-high" }]   # partner için
 ```
 
-Yedek yoksa kotası olan üye tek başına devam eder. `agent-hopper configure` ikisini de sorar ve
-seçerken her aboneliğin kotasını gösterir.
+`agent-hopper` lead'in **kendi CLI'ını** (Opus için Claude Code) bütün arayüzüyle açar, partner
+arka planda çalışır:
 
-### Lead'in kendi CLI'ında (`agent-hopper`)
-
-`agent-hopper` yazınca lead'in **kendi CLI'ı** açılır (Opus için Claude Code). Doğrudan Opus'la,
-Claude Code'un bütün arayüzüyle konuşursun; partner arka planda çalışır:
-
-- **Mesajların partnere de gider.** Claude Code'un mesaj kancası (UserPromptSubmit) her mesajını
-  Opus görmeden önce partnere de verir. Partner o anda kendi başına araştırmaya başlar, Opus da
-  kendi araştırmasını yapar.
-- **Opus partnerle araçlar üzerinden konuşur:**
-  - `partner_proposal`: partnerin bağımsız önerisini okur.
-  - `partner_discuss`: kendi önerisini ve karşı önerinin eleştirisini gönderir, cevabı alır.
-  - `partner_check`: işten sonra partner sonucu kendisi kontrol eder (çıktılar, testler, metrikler)
-    ve sonuçları kendisi yorumlar.
-- **Sana ortak cevap gelir:** öneri, alternatifler, farklı düşündükleri yer. İşi Opus Claude
-  Code'da yapar.
-- **`solo: ...`** ile başlayan mesaj sadece Opus'ta kalır. Claude Code'da `/` kendi komutları için
-  kullanıldığı için `/solo` yerine bu ön ek kullanılır.
-- **Opus'un cevapları kaydedilir.** Claude Code'un durma kancası (Stop), Opus'un her cevabını
-  kaydeder. Partner, katılmadığı mesajları (ör. `solo:`) sonra okur.
-- **`agent-hopper -c`** aynı konuşmayı açar. Hem Opus hem partner kendi oturumlarıyla devam eder.
+- **Mesajların partnere de gider.** Claude Code'un mesaj kancası (UserPromptSubmit) her mesajı
+  Opus görmeden önce partnere verir, böylece ikisi aynı anda araştırmaya başlar.
+- **Opus partnerle araçlarla konuşur:** `partner_proposal` partnerin bağımsız önerisini okur,
+  `partner_discuss` kendi önerisini ve eleştirisini gönderip cevabı alır, `partner_check` sonucu
+  partnere kendisi kontrol ettirir (çıktılar, testler, metrikler).
+- **`solo:`** ile başlayan mesaj sadece Opus'ta kalır. Claude Code'un durma kancası (Stop) Opus'un
+  cevaplarını kaydeder, partner kaçırdıklarını sonra okur.
 - **Kota:**
-  - Partnerin kotası biterse araçlar bunu söyler, Opus tek başına devam eder; partnerin yedekleri
-    varsa (`partner_fallbacks`) kotası olan ilk yedek partnerin yerine geçer.
-  - Opus'un kotası biterse Claude Code durur. `agent-hopper -c` yazdığında bu sefer **partnerin
-    CLI'ı** (Codex) lead olarak açılır. Partner olarak kullandığı oturumla açıldığı için bütün
-    tartışmaları bilir.
-  - Opus'un kotası geri gelince `agent-hopper -c` yine Opus'u açar. Opus yokken olanların özetini alır.
-- **Codex de kendi kancalarıyla çalışır.** Kancalar sadece o oturum için verildiğinden Codex,
-  kanca güveni atlandı diye bir uyarı gösterir.
+  - Partnerin kotası biterse Opus tek başına devam eder; partnerin `partner_fallbacks`'ı varsa
+    kotası olan ilk yedek yerine geçer.
+  - Opus'un kotası biterse Claude Code durur; `agent-hopper -c` bu sefer **partnerin CLI'ını**
+    (Codex) lead olarak, partnerken kullandığı oturumla açar, yani bütün tartışmayı bilir.
+  - Opus'un kotası geri gelince `agent-hopper -c` yine Opus'u açar, arada olanların özetiyle.
+- Codex de kendi kancalarıyla çalışır. Kancalar sadece o oturum için verildiğinden Codex, kanca
+  güveni atlandı diye uyarır.
 
-### agent-hopper'ın kendi sohbeti (`agent-hopper chat`)
+</details>
 
-Aynı çift, agent-hopper'ın basit sohbetinde de çalışır. Burada her mesajın iki modele aynı anda gider:
+<details>
+<summary><b>Aynı çift agent-hopper'ın kendi sohbetinde</b> (<code>agent-hopper chat</code>)</summary>
 
-1. **Önce kendi başlarına:** İkisi paralel araştırır ve kendi önerisini yazar. Bu adımda dosya
-   değiştirmezler, birbirlerinin önerisini de görmezler.
-2. **Sonra birbirlerinin önerisine bakarlar:** Her biri diğerinin önerisini okur. Nerede daha iyi,
-   nerede yanlış, onu söyler ve kendi pozisyonunu günceller.
-3. **Ortak cevap:** Başkan çiftin cevabını yazar: önerdikleri yol, alternatifler ve hâlâ farklı
-   düşünüyorlarsa iki tarafın görüşü. Karar vermen gereken bir şey varsa onu sorarlar.
-4. **Uygulama:** Sadece sen bir iş istediysen (kod, komut, test, video...), ikisi anlaştıysa ve
-   seçmen gereken bir şey kalmadıysa yapılır. Başkan işi, tartıştığı oturumun içinde kendisi yapar
-   ve raporuna kanıt koyar: çalıştırdığı komutlar ve çıktıları, ürettiği dosyalar, riskli yerler.
-   Partner de **sonucu** kendi oturumunda, yani tartışmayı hatırlayarak inceler: çıktı dosyalarına,
-   videolara, metriklere ve test sonuçlarına bakar. Kodu sadece önemli yerlerde okur.
-5. **Sonuçları ikisi de yorumlar:** İş bitince ikisi de sonuçlara kendisi bakar. Testleri
-   çalıştırır, videoyu inceler, metrikleri hesaplar ve kendi yorumunu yazar: sonuçlar ne gösteriyor,
-   ne işe yaradı, ne şaşırttı, sırada ne yapılmalı. Yorumlanacak bir şey varsa birbirlerinin
-   yorumunu okurlar ve başkan ikisinin görüşünü birleştirip sana yazar. Yoksa iki yorum ayrı ayrı
-   gösterilir.
+Her mesajın iki modele aynı anda gider:
 
-Sohbet ya da basit bir soru tartışmaya gerek görmez: 2. ve 3. adımlar atlanır, başkan cevap verir.
+1. **Önce kendi başlarına:** ikisi paralel araştırır ve kendi önerisini yazar; dosya değiştirmez,
+   birbirinin önerisini görmez.
+2. **Sonra birbirinin önerisine bakarlar:** nerede daha iyi, nerede yanlış söyler ve kendi
+   önerisini günceller.
+3. **Ortak cevap:** önerilen yol, alternatifler ve hâlâ farklı düşünüyorlarsa iki görüş. Karar
+   vermen gereken bir şey varsa sorarlar.
+4. **İş:** sadece iş istediysen, ikisi anlaştıysa ve seçmen gereken bir şey kalmadıysa. Başkan işi
+   yapar ve kanıtla raporlar (komutlar ve çıktıları, dosyalar, riskli yerler). Partner **sonucu**
+   inceler: çıktı dosyaları, videolar, metrikler, test sonuçları; kodu sadece önemli yerlerde.
+5. **Sonuçları ikisi de yorumlar:** her biri testleri çalıştırır, videoyu izler ya da metrikleri
+   kendisi hesaplar; ne gösterdiğini ve sırada ne olduğunu yazar.
 
-**Kota:** İş sırasında birinin kotası biterse diğeri tek başına devam eder. Bu durum ekranda yazar;
-bitenin kotası bir sonraki mesajda yeniden kontrol edilir, geri gelen model kaçırdığı turların
-özetini alır. Uygulama sırasında başkanın kotası biterse işi partner devralır; o zaman işi
-inceleyecek kimse kalmaz ve sonuç "incelenmedi" olarak bildirilir.
+Basit bir soru 2. ve 3. adımları atlar. Birinin kotası biterse diğeri tek başına devam eder,
+geri gelen kaçırdıklarının özetini alır. `/solo <mesaj>` sadece başkana gider, `/details` son
+tartışmanın tamamını gösterir, `/clear` baştan başlatır, `agent-hopper chat -c` devam eder. Her
+şey `.agent-hopper/logs/` altına da yazılır.
 
-**Tek model, düşük maliyet: `/solo <mesaj>`.** Mesaj sadece başkana gider, kendi oturumunda:
-tartışma, kontrol ve sonuç yorumu yapılmaz. Partner bu mesajı bir sonraki normal mesajda özet
-olarak alır.
+</details>
 
-`/details` son mesajın bütün tartışmasını gösterir. Hepsi `.agent-hopper/logs/*-pair-*.log`
-dosyalarına da yazılır. `/clear` iki modele de yeni oturum açar, `agent-hopper chat -c` devam eder.
-`agent-hopper run --role lead "..."` aynı süreci tek seferlik çalıştırır.
-
-## Ekip düzeni
+<details>
+<summary><b>Ekip düzeni</b>: resepsiyonist ile lead, orta ve basit agent'lar</summary>
 
 [examples/team.toml](examples/team.toml): ucuz Claude resepsiyonist, GPT Astra lead (staff
-engineer ve araştırmacı), Claude Opus orta seviye (yazılımcı), ucuz Claude basit işler (ffmpeg vb.;
-sadece bu rolde `access = "full"`); her rolün yedekleri ve lead için Opus kritiği.
+engineer ve araştırmacı), Claude Opus orta seviye (yazılımcı), ffmpeg gibi basit işler için ucuz
+Claude; her rolün yedekleri ve lead için Opus kritiği.
 
-Proje klasöründe `agent-hopper` yazınca resepsiyonistin **kendi CLI'ı** (Claude Code, Codex ya da
-Qwen Code) açılır. agent-hopper ona iki şey ekler: "sen resepsiyonistsin, işi kendin yapma"
-talimatı ve ekibi araç olarak veren bir MCP sunucusu: `dispatch(role, task, continue)` ve `quota()`.
+`agent-hopper` resepsiyonistin kendi CLI'ını (Claude Code, Codex ya da Qwen Code) açar. Sohbete
+kendisi cevap verir, işi `dispatch` aracıyla doğru role verir; takip soruları aynı agent'ın
+oturumunda devam eder. Kendisi hiçbir dosyayı değiştirmez.
 
 ```
 $ agent-hopper
@@ -178,42 +218,12 @@ $ agent-hopper
   test.mp4 videosunu 320x180'e küçülttüm ve small.mp4 olarak kaydettim. ...
 ```
 
-- Resepsiyonist sohbete kendisi cevap verir; iş gerekiyorsa görevi eksiksiz yazıp `dispatch` ile
-  doğru role verir. Takipte (`continue: true`) aynı agent'ın oturumu sürer.
-- İşin ilerleyişi MCP ilerleme bildirimleriyle gider ve `.agent-hopper/logs/` altına yazılır
-  (canlı izlemek için `tail -f`).
-- Resepsiyonist kendi başına dosya değiştirmez: Claude'da `Edit/Write/Bash` kapalı, Codex'te
-  sandbox salt okunur.
-- Resepsiyonistin sağlayıcısı bunu desteklemiyorsa (Antigravity, Muse) ya da resepsiyonist yoksa
-  agent-hopper'ın kendi basit sohbeti açılır; onu her zaman `agent-hopper chat` ile açabilirsin.
+</details>
 
-## Komutlar
+<details>
+<summary><b>Yedekler</b>: kota bitince kim devralır</summary>
 
-```bash
-agent-hopper configure          # bu klasörü sorularla kur (init de aynı)
-agent-hopper configure --defaults  # soru sormadan önerilen ayarlarla
-agent-hopper config show        # kurulumun özeti
-agent-hopper config check       # kurulumu doğrula (model, effort, eşikler)
-agent-hopper run "görev"        # resepsiyonist rolü seçer; kota devri dahil
-agent-hopper run --role lead "görev"                                # resepsiyonisti atla
-agent-hopper run --no-review "görev"                                # kritiği atla
-agent-hopper run --from-handoff .agent-hopper/handoffs/<dosya>.md   # devredilen işi sürdür
-agent-hopper run --no-handover "görev"                              # sadece asıl agent
-agent-hopper run --role simple --access read-only "görev"
-agent-hopper run --provider codex --model gpt-6-luna "görev"
-agent-hopper run --resume <session_id> "devam et"
-agent-hopper providers          # yüklü plugin'ler
-agent-hopper quota              # kotalar ekranda kalır ve kendini günceller (Ctrl-C ile çık)
-agent-hopper quota --once       # bir kere yaz ve çık
-agent-hopper quota codex --json # makine tarafından okunur çıktı (bir kere)
-```
-
-Kota okuma ücretsizdir (model çağrılmaz). `--allow-spend`, ücretsiz yöntem çalışmazsa küçük bir
-model çağrısına izin verir.
-
-## Yedekler: kota dolunca kim devralır
-
-Her rol için istediğin kadar yedek yazabilirsin; kotası olan ilk agent işi alır.
+Her rol yedek listesi alabilir; sağlayıcısının kotası olan ilk yedek işi alır.
 
 ```toml
 [roles.lead]
@@ -225,60 +235,101 @@ fallbacks = [
 ]
 ```
 
-- **Kota doluyken:** Her yeni iş önce asıl agent'a bakar; doluysa sıradaki yedeğe gider.
-- **Kota açılınca:** Bir sonraki iş yine asıl agent'tan başlar. Yedekte süren iş yarıda kesilmez.
-- **İş sırasında kota biterse:** agent durdurulur, bir devir notu yazdırılır ve iş notla birlikte
-  yedeğe geçer.
-- **Devam etmek:** İşi en son hangi agent yaptıysa onun oturumu sürer; o çalışamıyorsa yeni
-  agent'a önceki işi kimin yaptığı ve önce dosyalara bakması söylenir.
+- **Kota bitince:** her yeni iş önce asıl agent'a bakar, bitmişse sıradaki yedeğe geçer.
+- **Kota gelince:** bir sonraki iş yine asıl agent'tan başlar; süren iş olduğu yerde biter.
+- **İş sırasında biterse:** agent bir devir notu yazar, iş notla birlikte devam eder.
+- **Takip soruları** işi en son yapan agent'ın oturumunda devam eder.
 
-## Kaldığın yerden devam: `agent-hopper -c`
+</details>
 
-agent-hopper'ı kapatıp sonra aynı klasörde `agent-hopper -c` dersen konuşma, her rolün son agent
-oturumu ve yarıda kesilen işler geri gelir. Kesilen agent'lar kendi oturumlarında devam eder ve
-yapılanı kontrol edip bitirmeleri söylenir. Bilgiler projenin `.agent-hopper/` klasöründe tutulur
-(git'e koyma).
+<details>
+<summary><b>Bütün komutlar</b></summary>
 
-## Canlı durum satırı
+```bash
+agent-hopper configure          # bu klasörü sorularla kur (init de aynı)
+agent-hopper configure --defaults  # soru sormadan önerilen ayarlarla
+agent-hopper config show        # kurulumun özeti
+agent-hopper config check       # kurulumu doğrula (model, effort, eşikler)
+agent-hopper run "görev"        # tek görev, ekransız; kota devri dahil
+agent-hopper run --role lead "görev"                                # resepsiyonisti atla
+agent-hopper run --no-review "görev"                                # kritiği atla
+agent-hopper run --from-handoff .agent-hopper/handoffs/<dosya>.md   # devredilen işi sürdür
+agent-hopper run --provider codex --model gpt-6-luna "görev"
+agent-hopper providers          # yüklü plugin'ler
+agent-hopper quota              # canlı kota (Ctrl-C ile çık)
+agent-hopper quota --once       # bir kere yaz ve çık
+agent-hopper quota codex --json # makine tarafından okunur
+```
 
-agent-hopper Claude Code ya da Codex'i açtığında, o CLI'ın kendi durum satırında ekip, bütün
-sağlayıcıların kotası (yeşil, sarı, kırmızı) ve çalışan işler son adımlarıyla görünür. Sadece o
-oturum için verilir, ayar dosyaların değişmez. Kapatmak için: `agent-hopper --no-status`.
+```
+PROVIDER  WINDOW      USED              RESETS
+claude    5h session  9%    #.........  12:20 (in 4h 01m)
+          weekly      41%   ####......  Dec 13 16:00 (in 1d 7h)
+codex     5h          100%  ##########  12:01 (in 3h 42m)         BLOCKED
+          weekly      16%   ##........  Dec 19 07:01 (in 6d 22h)
+```
 
-`NO_COLOR=1` renkleri kapatır, `FORCE_COLOR=1` pipe'ta da renk kullanır, `AGENT_HOPPER_ASCII=1`
-emoji yerine düz ASCII kullanır.
+Kota okumak ücretsizdir: hiçbir model çağrılmaz.
 
-## Kullanım koşulları
+</details>
+
+<details>
+<summary><b>Canlı durum satırı ve görünüm</b></summary>
+
+agent-hopper Claude Code ya da Codex'i açtığında, onların kendi durum satırında ekip, bütün
+sağlayıcıların kotası ve çalışan işler görünür:
+
+```
+🐇 agent-hopper  💁 haiku  🧠 gpt-6.3-astra  👷 opus  ⚡ haiku
+📊  claude 5h 39% wk 56%  codex 5h 13% wk 18%  agy wk 19%
+⏳ 🧠 lead · codex gpt-6.3-astra (high) · 3m12s · 🤝 delegate → simple: Make clip.mp4…
+```
+
+Sadece o oturum için verilir, ayar dosyaların değişmez. Kapatmak için `agent-hopper --no-status`.
+`NO_COLOR=1` renkleri kapatır, `AGENT_HOPPER_ASCII=1` emoji yerine düz ASCII kullanır. Sonra
+devam etmek (`agent-hopper -c`) konuşmayı, her rolün oturumunu ve yarıda kalan işleri geri getirir;
+bilgiler projenin `.agent-hopper/` klasöründe durur.
+
+</details>
+
+<details>
+<summary><b>Kullanım koşulları ve güvenlik</b></summary>
 
 agent-hopper her sağlayıcının resmi, değiştirilmemiş CLI'ını kendi bilgisayarında, kendi hesabınla
-girişli olarak çalıştırır; tıpkı senin elle çalıştıracağın gibi. Giriş bilgilerini ya da token'ları
-okumaz, saklamaz, paylaşmaz. Bir proxy ya da API değildir: aboneliğinden başkalarına hizmet veremez.
-
-Nasıl kullandığına sağlayıcının koşulları yine de uygulanır: sıradan, bireysel kullanımı varsayan
-kullanım limitleri ve otomatik kullanım kuralları dahil. Kullandığın planların koşullarını oku, ör.
+girişli olarak çalıştırır; tıpkı senin elle çalıştıracağın gibi. Giriş bilgilerini ya da
+token'ları okumaz, saklamaz, paylaşmaz. Bir proxy ya da API değildir: aboneliğinden başkalarına
+hizmet veremez. Sağlayıcının koşulları yine de geçerlidir: sıradan, bireysel kullanımı varsayan
+limitler ve otomatik kullanım kuralları dahil; ör.
 [Claude Code'un yasal ve uyumluluk sayfası](https://code.claude.com/docs/en/legal-and-compliance) ve
 [OpenAI'ın kullanım koşulları](https://openai.com/policies/row-terms-of-use/). agent-hopper bağımsız
 bir projedir; hiçbir sağlayıcı tarafından yapılmamış ya da onaylanmamıştır.
 
-## Güvenlik
+Agent'lar verdiğin yetkiyle çalışır: `read-only`, `workspace-write` ya da `full`. `full` ile
+Claude Code `--dangerously-skip-permissions` ile, Codex de sandbox dışında çalışır, yani sormadan
+her komutu çalıştırabilirler. Bunu sadece istediğin projelerde kullan. Bkz.
+[SECURITY.md](SECURITY.md).
 
-Ayrıca bkz. [SECURITY.md](SECURITY.md). Agent'lar verdiğin yetkiyle çalışır (`read-only`, `workspace-write` ya da `full`). `full` ile
-Claude Code `--dangerously-skip-permissions` ile, Codex de sandbox dışında çalışır: bilgisayarında
-sormadan her komutu çalıştırabilirler. Bunu sadece bunu istediğin projelerde kullan.
+</details>
 
-## Geliştirme
+## 🛠️ Katkı
+
+Hata bildirimleri, sağlayıcı plugin'leri ve düzeltmeler hoş karşılanır: bkz.
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
 git clone https://github.com/ersankavaf/agent-hopper && cd agent-hopper
-PYTHONPATH=src python3 -m unittest discover -s tests -t .   # testler (ağ yok, model çağrısı yok)
-uvx ruff check src tests                                     # lint
-uv tool install -e .                                         # checkout'unu `agent-hopper` olarak kullan
 ```
 
-Katkı için [CONTRIBUTING.md](CONTRIBUTING.md), kodun düzeni için [AGENTS.md](AGENTS.md), yeni sağlayıcı eklemek için
-[docs/PLUGINS.md](docs/PLUGINS.md), tasarım ve araştırma notları için
-[docs/DESIGN.md](docs/DESIGN.md).
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -t .
+```
 
-## Lisans
+Kodun düzeni [AGENTS.md](AGENTS.md)'de (kod yazan agent'lar için de, insanlar için de), yeni
+sağlayıcı eklemek [docs/PLUGINS.md](docs/PLUGINS.md)'de, tasarım notları
+[docs/DESIGN.md](docs/DESIGN.md)'de.
 
-[MIT](LICENSE)
+<div align="center">
+
+**[MIT](LICENSE)** · birden fazla AI aboneliğine para verenler için yapıldı
+
+</div>
