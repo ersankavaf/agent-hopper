@@ -78,16 +78,18 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
         on_event, on_notice, on_session = _tracked(job, on_event, on_notice, role_name=role_name,
                                                    store=SessionStore(opts.workdir), task=task)
     system, servers = opts.system, []
-    lead_provider = providers.get(role.primary.provider)
-    if role.name == "lead" and opts.delegate and delegate_mod.delegate_roles(cfg):
-        if lead_provider is not None and not lead_provider.supports_mcp:
-            on_notice(f"lead runs on {lead_provider.name}, which cannot load MCP servers per run; "
+    doer = providers.get(role.primary.provider)
+    targets = delegate_mod.delegate_roles(cfg, role_name)
+    if opts.delegate and targets:
+        if doer is not None and not doer.supports_mcp:
+            on_notice(f"{role_name} runs on {doer.name}, which cannot load MCP servers per run; "
                       "it will do every subtask itself")
         else:
-            system = delegate_mod.lead_instructions(cfg) + (f"\n\n{opts.system}" if opts.system else "")
+            system = delegate_mod.delegator_instructions(cfg, role_name) + (f"\n\n{opts.system}" if opts.system
+                                                                            else "")
             servers = [delegate_mod.server_spec(cfg.path, opts.workdir, opts.access,
-                                                parent_job=job.data["id"] if job else None)]
-            on_notice("lead can delegate to: " + ", ".join(delegate_mod.delegate_roles(cfg)))
+                                                parent_job=job.data["id"] if job else None, role=role_name)]
+            on_notice(f"{role_name} can delegate to: " + ", ".join(targets))
 
     access = config_mod.effective_access(role.access, opts.access)
     on_notice(f"{role.name} access: {access}" + (" (from the config)" if role.access and access == role.access

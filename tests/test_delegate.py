@@ -132,7 +132,7 @@ class ServerTests(unittest.TestCase):
         self.assertIn("gpt-6-luna", tools[0]["description"])
 
     def test_lead_instructions_name_the_roles(self):
-        text = delegate.lead_instructions(CFG)
+        text = delegate.delegator_instructions(CFG, "lead")
         self.assertIn("mid:", text)
         self.assertIn("codex gpt-6-luna", text)
 

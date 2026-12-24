@@ -98,7 +98,10 @@ class ParseTests(unittest.TestCase):
 
     def test_shape_errors(self):
         cases = {
-            "unknown role": '[roles.boss]\nprovider = "alpha"',
+            "bad role name": '[roles."Big Boss"]\nprovider = "alpha"',
+            "receptionist pair": '[roles.receptionist]\nprovider = "alpha"\npartner = { provider = "beta" }',
+            "receptionist delegates": '[roles.receptionist]\nprovider = "alpha"\ndelegates_to = ["lead"]',
+            "team key": '[team]\nboss = "x"',
             "missing provider": '[roles.lead]\nmodel = "big"',
             "typo key": '[roles.lead]\nprovider = "alpha"\nmodle = "big"',
             "receptionist critic": '[roles.receptionist]\nprovider = "alpha"\ncritic = { provider = "beta" }',
@@ -146,9 +149,11 @@ class ValidateTests(unittest.TestCase):
         levels = sorted(level for level, where in got if where == "roles.lead")
         self.assertEqual(levels, ["error", "warning"])  # bad effort = error, unknown model = warning
 
-    def test_missing_lead_and_fallback_warnings(self):
+    def test_no_working_role_and_fallback_warnings(self):
+        got = self.issues('[providers.alpha]\n[roles.receptionist]\nprovider = "alpha"')
+        self.assertIn(("error", "roles"), got)  # a receptionist alone has nobody to route to
         got = self.issues('[providers.alpha]\n[roles.simple]\nprovider = "alpha"')
-        self.assertIn(("error", "roles.lead"), got)
+        self.assertNotIn(("error", "roles"), got)  # lead is no longer required
         self.assertIn("cannot hand over", got[("warning", "roles.simple")])
 
     def test_switch_must_come_after_wrap_up(self):
@@ -185,7 +190,7 @@ class AccessTests(unittest.TestCase):
     def test_lead_is_told_what_each_role_may_do(self):
         from agent_hopper import delegate
         cfg = load_text(GOOD.replace('[roles.simple]\nprovider = "alpha"', '[roles.simple]\nprovider = "alpha"\naccess = "full"'))
-        self.assertIn("run shell commands", delegate.lead_instructions(cfg))
+        self.assertIn("run shell commands", delegate.delegator_instructions(cfg, "lead"))
 
 
 class FindConfigTests(unittest.TestCase):

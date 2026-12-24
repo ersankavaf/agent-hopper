@@ -242,9 +242,12 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.parse(tomllib.loads(config.render(cfg))).roles["lead"].partner,
                          cfg.roles["lead"].partner)
         self.assertIn(("lead", "partner", cfg.roles["lead"].partner), list(cfg.agents()))
-        with self.assertRaises(config.ConfigError):
-            config.parse(tomllib.loads('[roles.lead]\nprovider = "a"\n[roles.mid]\nprovider = "a"\n'
+        with self.assertRaises(config.ConfigError):  # the receptionist routes; it cannot be a pair
+            config.parse(tomllib.loads('[roles.lead]\nprovider = "a"\n[roles.receptionist]\nprovider = "a"\n'
                                        'partner = { provider = "b" }\n'))
+        mid = config.parse(tomllib.loads('[roles.lead]\nprovider = "a"\n[roles.mid]\nprovider = "a"\n'
+                                         'partner = { provider = "b" }\n')).roles["mid"]
+        self.assertEqual(mid.partner, config.AgentSpec("b"))  # any working role can be a pair
 
 
 if __name__ == "__main__":

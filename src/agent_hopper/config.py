@@ -31,6 +31,29 @@ Example (see `agent-hopper configure` to generate one):
     # the work the pair implements.
     partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
 
+Roles can have any name. A role says what it is for (`does`), may hand
+subtasks to the roles in `delegates_to`, and any role but the receptionist
+can be a pair. `[team] front` names the role you talk to:
+
+    [team]
+    front = "architect"
+
+    [roles.architect]
+    does = "designs, splits the work, reviews results"
+    provider = "claude"
+    partner = { provider = "codex" }
+    delegates_to = ["video"]
+
+    [roles.video]
+    does = "ffmpeg and video jobs"
+    provider = "claude"
+    model = "haiku"
+    access = "full"
+
+The built-in names keep their meaning: `receptionist` routes requests to the
+other roles, and `lead` delegates to `mid` and `simple` unless it says
+otherwise.
+
 Parsing (`parse`) only checks the file's shape. Whether providers, models and
 efforts exist is checked by `validate`, which asks the provider plugins.
 """
@@ -38,6 +61,7 @@ efforts exist is checked by `validate`, which asks the provider plugins.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,15 +71,17 @@ CONFIG_VERSION = 1
 FILE_NAME = "agent-hopper.toml"
 USER_CONFIG = Path.home() / ".config" / "agent-hopper" / "config.toml"
 
-# Order matters: it is the order used in summaries and in the wizard.
+# Built-in role names and what they are for. Any other name works too; it then
+# says what it is for with `does`. Order: the order of summaries and the wizard.
 ROLES: dict[str, str] = {
     "receptionist": "talks to the user and routes each request to a role",
     "lead": "finds the problem, designs, splits work, reviews results",
     "mid": "medium-difficulty subtasks",
     "simple": "mechanical subtasks (small code, scripts, commands)",
 }
-ROLES_WITH_CRITIC = ("lead", "mid", "simple")
-ROLES_WITH_ACCESS = ("lead", "mid", "simple")  # the receptionist and critics always run read-only
+RECEPTIONIST = "receptionist"  # the one role that routes instead of working
+LEAD_DELEGATES = ("mid", "simple")  # who `lead` delegates to when it does not say
+ROLE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 ACCESS_LEVELS = ("read-only", "workspace-write", "full")  # least to most; same as run.ACCESS_LEVELS
 DEFAULT_ACCESS = "workspace-write"
 
@@ -72,7 +98,6 @@ def effective_access(role_access: str | None, run_access: str | None) -> str:
     if run_access and ACCESS_LEVELS.index(level) > ACCESS_LEVELS.index(run_access):
         level = run_access
     return level
-REQUIRED_ROLES = ("lead",)
 
 
 class ConfigError(Exception):
@@ -108,8 +133,14 @@ class RoleConfig:
     critic: AgentSpec | None = None
     critic_rounds: int = 2
     access: str | None = None  # None: the run's --access (see effective_access)
-    partner: AgentSpec | None = None  # lead only: a second agent the lead thinks with (pair.py)
+    partner: AgentSpec | None = None  # a second agent the role thinks with (pair.py)
     partner_fallbacks: list[AgentSpec] = field(default_factory=list)  # who stands in for the partner
+    does: str | None = None  # what the role is for; built-in roles have a default (ROLES)
+    delegates_to: list[str] | None = None  # roles it may hand subtasks to; None: the default
+
+    @property
+    def about(self) -> str:
+        return self.does or ROLES.get(self.name, "")
 
 
 @dataclass
@@ -132,6 +163,35 @@ class Config:
     handover: HandoverRules = field(default_factory=HandoverRules)
     version: int = CONFIG_VERSION
     path: Path | None = None
+    front: str | None = None  # [team] front: the role you talk to; None: see front_role()
+
+    def work_roles(self) -> list[str]:
+        """Every role that does work (all but the receptionist), in file order."""
+        return [n for n in self.roles if n != RECEPTIONIST]
+
+    def default_role(self) -> str | None:
+        """The role for work nobody picked a role for: lead, else the first one."""
+        work = self.work_roles()
+        return "lead" if "lead" in work else (work[0] if work else None)
+
+    def front_role(self) -> str | None:
+        """The role `agent-hopper` opens: [team] front, else the receptionist,
+        else lead, else the first role."""
+        if self.front:
+            return self.front
+        for name in (RECEPTIONIST, "lead"):
+            if name in self.roles:
+                return name
+        return next(iter(self.roles), None)
+
+    def delegates(self, role: str) -> list[str]:
+        """The roles `role` may hand subtasks to."""
+        rc = self.roles.get(role)
+        if rc is None or role == RECEPTIONIST:
+            return []
+        if rc.delegates_to is not None:
+            return [r for r in rc.delegates_to if r in self.roles]
+        return [r for r in LEAD_DELEGATES if r in self.roles] if role == "lead" else []
 
     @property
     def enabled_providers(self) -> list[str]:
@@ -193,7 +253,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
                 "see CHANGELOG.md for what changed, or write a new one with: agent-hopper configure")
         raise ConfigError(f"version: this agent-hopper reads config version {CONFIG_VERSION}, "
                           f"the file has {version!r}; {hint}")
-    unknown = set(data) - {"version", "providers", "roles", "handover"}
+    unknown = set(data) - {"version", "providers", "roles", "handover", "team"}
     if unknown:
         raise ConfigError(f"unknown top-level key(s): {', '.join(sorted(unknown))}")
 
@@ -210,43 +270,66 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     roles: dict[str, RoleConfig] = {}
     for name, raw in (data.get("roles") or {}).items():
         where = f"roles.{name}"
-        if name not in ROLES:
-            raise ConfigError(f"{where}: unknown role (known: {', '.join(ROLES)})")
+        if not ROLE_NAME.match(name):
+            raise ConfigError(f"{where}: a role name is lowercase letters, digits, - and _ (up to 32)")
         if not isinstance(raw, dict):
             raise ConfigError(f"{where}: expected a table")
         allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds", "access", "partner",
-                   "partner_fallbacks"}
+                   "partner_fallbacks", "does", "delegates_to"}
         extra = set(raw) - allowed
         if extra:
             raise ConfigError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
+        routes = name == RECEPTIONIST
         primary = _agent({k: raw[k] for k in ("provider", "model", "effort") if k in raw}, where)
         fallbacks_raw = raw.get("fallbacks", [])
         if not isinstance(fallbacks_raw, list):
             raise ConfigError(f"{where}.fallbacks: expected a list")
         fallbacks = [_agent(fb, f"{where}.fallbacks[{i}]") for i, fb in enumerate(fallbacks_raw)]
         critic = _agent(raw["critic"], f"{where}.critic") if "critic" in raw else None
-        if critic and name not in ROLES_WITH_CRITIC:
-            raise ConfigError(f"{where}.critic: the {name} role has no critic")
+        if critic and routes:
+            raise ConfigError(f"{where}.critic: the receptionist has no critic")
         rounds = raw.get("critic_rounds", 2)
         if not isinstance(rounds, int) or isinstance(rounds, bool) or not 1 <= rounds <= 10:
             raise ConfigError(f"{where}.critic_rounds: expected a whole number from 1 to 10")
         access = raw.get("access")
         if access is not None:
-            if name not in ROLES_WITH_ACCESS:
-                raise ConfigError(f"{where}.access: the {name} role always runs read-only")
+            if routes:
+                raise ConfigError(f"{where}.access: the receptionist always runs read-only")
             if access not in ACCESS_LEVELS:
                 raise ConfigError(f"{where}.access: expected one of {', '.join(ACCESS_LEVELS)}, got {access!r}")
         partner = _agent(raw["partner"], f"{where}.partner") if "partner" in raw else None
-        if partner and name != "lead":
-            raise ConfigError(f"{where}.partner: only the lead role can work as a pair")
+        if partner and routes:
+            raise ConfigError(f"{where}.partner: the receptionist routes requests; it cannot be a pair")
         partner_fb_raw = raw.get("partner_fallbacks", [])
         if not isinstance(partner_fb_raw, list):
             raise ConfigError(f"{where}.partner_fallbacks: expected a list")
         if partner_fb_raw and not partner:
             raise ConfigError(f"{where}.partner_fallbacks: there is no partner to stand in for")
         partner_fallbacks = [_agent(fb, f"{where}.partner_fallbacks[{i}]") for i, fb in enumerate(partner_fb_raw)]
-        roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access, partner, partner_fallbacks)
-    roles = {n: roles[n] for n in ROLES if n in roles}  # canonical order
+        does = raw.get("does")
+        if does is not None and (not isinstance(does, str) or not does.strip()):
+            raise ConfigError(f"{where}.does: expected a short sentence")
+        delegates_to = raw.get("delegates_to")
+        if delegates_to is not None:
+            if not (isinstance(delegates_to, list) and all(isinstance(r, str) for r in delegates_to)):
+                raise ConfigError(f"{where}.delegates_to: expected a list of role names")
+            if routes:
+                raise ConfigError(f"{where}.delegates_to: the receptionist routes every request already")
+        roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access, partner, partner_fallbacks,
+                                 does.strip() if does else None, list(delegates_to) if delegates_to is not None
+                                 else None)
+    # Built-in roles first in their usual order, then the others as written.
+    roles = {**{n: roles[n] for n in ROLES if n in roles}, **{n: r for n, r in roles.items() if n not in ROLES}}
+
+    raw_t = data.get("team") or {}
+    if not isinstance(raw_t, dict):
+        raise ConfigError("team: expected a table")
+    extra = set(raw_t) - {"front"}
+    if extra:
+        raise ConfigError(f"team: unknown key(s) {', '.join(sorted(extra))}")
+    front = raw_t.get("front")
+    if front is not None and not isinstance(front, str):
+        raise ConfigError("team.front: expected a role name")
 
     raw_h = data.get("handover") or {}
     if not isinstance(raw_h, dict):
@@ -265,7 +348,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
                                         "handover.switch_remaining"),
         windows=windows,
     )
-    return Config(providers=providers, roles=roles, handover=handover, version=version, path=path)
+    return Config(providers=providers, roles=roles, handover=handover, version=version, path=path, front=front)
 
 
 def find_config(explicit: str | os.PathLike[str] | None = None, cwd: Path | None = None) -> Path | None:
@@ -310,6 +393,29 @@ class Issue:
         return f"{self.level}: {self.where}: {self.message}"
 
 
+def _delegation_cycle(config: Config) -> list[str] | None:
+    """A circle of delegation (a -> b -> a), or None."""
+    state: dict[str, int] = {}  # 1: on the current path, 2: done
+    path: list[str] = []
+
+    def visit(role: str) -> list[str] | None:
+        state[role] = 1
+        path.append(role)
+        for nxt in config.delegates(role):
+            if state.get(nxt) == 1:
+                return path[path.index(nxt):] + [nxt]
+            if state.get(nxt) is None and (found := visit(nxt)):
+                return found
+        path.pop()
+        state[role] = 2
+        return None
+
+    for role in config.roles:
+        if state.get(role) is None and (found := visit(role)):
+            return found
+    return None
+
+
 def validate(config: Config, providers: dict[str, Any] | None = None) -> list[Issue]:
     """Check the config against the installed provider plugins.
 
@@ -330,9 +436,24 @@ def validate(config: Config, providers: dict[str, Any] | None = None) -> list[Is
         elif config.providers[name].enabled and not providers[name].is_installed():
             warn(f"providers.{name}", "enabled, but its CLI is not installed on this machine")
 
-    for role in REQUIRED_ROLES:
-        if role not in config.roles:
-            err(f"roles.{role}", "this role is required")
+    if not config.work_roles():
+        err("roles", "add at least one role that does the work (such as [roles.lead])")
+    if config.front is not None and config.front not in config.roles:
+        err("team.front", f"no role named '{config.front}' (roles: {', '.join(config.roles) or 'none'})")
+    for name, rc in config.roles.items():
+        if name not in ROLES and not rc.does and name != RECEPTIONIST:
+            warn(f"roles.{name}.does", "say what this role is for: the receptionist and the roles that "
+                                       "delegate to it pick it by this sentence")
+        for target in rc.delegates_to or []:
+            if target == name:
+                err(f"roles.{name}.delegates_to", "a role cannot delegate to itself")
+            elif target == RECEPTIONIST:
+                err(f"roles.{name}.delegates_to", "the receptionist does no work; delegate to a working role")
+            elif target not in config.roles:
+                err(f"roles.{name}.delegates_to", f"no role named '{target}'")
+    cycle = _delegation_cycle(config)
+    if cycle:
+        err("roles", "roles delegate to each other in a circle: " + " -> ".join(cycle))
 
     enabled = set(config.enabled_providers)
     for role, kind, spec in config.agents():
@@ -414,11 +535,19 @@ def render(config: Config) -> str:
         "",
     ]
 
+    if config.front is not None:
+        out += ["# The role you talk to when you run agent-hopper.", "[team]", f"front = {_q(config.front)}", ""]
+
     for role in config.roles.values():
-        about = ("a pair of two models: both think every request through, the first one does the work "
-                 "and its partner checks the result") if role.partner else ROLES[role.name]
-        out.append(f"# {role.name}: {about}")
+        about = role.about
+        if role.partner:
+            about = (about + "; " if about else "") + ("a pair of two models: both think every request "
+                                                       "through, the first does the work, its partner checks it")
+        if about:
+            out.append(f"# {role.name}: {about}")
         out.append(f"[roles.{role.name}]")
+        if role.does:
+            out.append(f"does = {_q(role.does)}")
         out.append(f"provider = {_q(role.primary.provider)}")
         if role.primary.model:
             out.append(f"model = {_q(role.primary.model)}")
@@ -436,6 +565,8 @@ def render(config: Config) -> str:
             out.append(f"critic_rounds = {role.critic_rounds}")
         if role.access:
             out.append(f"access = {_q(role.access)}")
+        if role.delegates_to is not None:
+            out.append("delegates_to = [" + ", ".join(_q(r) for r in role.delegates_to) + "]")
         out.append("")
     return "\n".join(out).rstrip() + "\n"
 

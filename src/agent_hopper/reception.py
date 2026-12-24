@@ -6,7 +6,7 @@ the terminal UI. agent-hopper adds two things:
 
 - instructions: you are the receptionist, you do not do the work yourself;
 - an MCP server (this module) with the team as tools:
-    dispatch(role, task, continue)  run a job on lead, mid or simple
+    dispatch(role, task, continue)  run a job on one of the team's roles
     quota()                         remaining quota of every provider
 
 A dispatched job runs exactly like `agent-hopper run` (delegation, per-role
@@ -33,13 +33,16 @@ from .sessions import RESUME_NOTE, SessionStore, cut_off_session
 
 SERVER_NAME = "agent_hopper"
 TOOLS = ("dispatch", "quota")
-WORK_ROLES = ("lead", "mid", "simple")
-ROLE_ICONS = {"lead": "🧠", "mid": "👷", "simple": "⚡"}
 LOG_DIR = Path(".agent-hopper") / "logs"
 
 
 def work_roles(cfg: Config) -> list[str]:
-    return [r for r in WORK_ROLES if r in cfg.roles]
+    return cfg.work_roles()
+
+
+def role_icon(role: str) -> str:
+    from .status import role_icon as icon
+    return icon(role)
 
 
 def instructions(cfg: Config) -> str:
@@ -55,12 +58,13 @@ def instructions(cfg: Config) -> str:
         access = config_mod.effective_access(rc.access, None)
         can = {"read-only": "reads only", "workspace-write": "edits files, no shell",
                "full": "edits files and runs shell commands such as ffmpeg"}[access]
-        lines.append(f"- {r}: {config_mod.ROLES[r]} ({rc.primary.describe()}; {can})")
+        pair = f" with {rc.partner.describe()} as a pair" if rc.partner else ""
+        lines.append(f"- {r}: {rc.about} ({rc.primary.describe()}{pair}; {can})")
     lines += [
         "",
         "Rules:",
-        "- Pick the cheapest role that can clearly do the job; when unsure, use lead. Work that needs a "
-        "shell command must go to a role that can run commands.",
+        f"- Pick the role whose job fits; among those, the cheapest that can clearly do it. When unsure, use "
+        f"{cfg.default_role()}. Work that needs a shell command must go to a role that can run commands.",
         "- The agent does not see this conversation. Write the task as complete, self-contained "
         "instructions: goal, exact files, every detail and decision from the chat that it needs.",
         "- Set continue to true only for a follow-up to that same role's previous job (a fix, a change "
@@ -70,7 +74,7 @@ def instructions(cfg: Config) -> str:
         "- After a job, tell the user briefly what was done, in the user's language. Mention problems.",
         "- Make every reply easy to scan: Markdown with short **bold** labels, bullet lists, `code` for "
         "file names and commands, a small table when you compare things, and a few fitting emoji "
-        "(✅ done, 🚧 problem, 📁 files, 🧠 lead, 👷 mid, ⚡ simple, 📊 quota). Keep it tidy, not noisy.",
+        "(✅ done, 🚧 problem, 📁 files, 📊 quota). Keep it tidy, not noisy.",
         "- One job at a time: wait for a dispatch to return before starting the next.",
     ]
     return "\n".join(lines)
@@ -129,7 +133,7 @@ def tool_definitions(cfg: Config) -> dict[str, dict[str, Any]]:
         "dispatch": {
             "name": "dispatch",
             "description": ("Hand a job to one of the team's agents and wait for the result. "
-                            + "; ".join(f"{r} = {config_mod.ROLES[r]}" for r in roles)
+                            + "; ".join(f"{r} = {cfg.roles[r].about}" for r in roles)
                             + ". The agent cannot see this conversation, so the task must be self-contained."),
             "inputSchema": {
                 "type": "object",
@@ -164,8 +168,8 @@ class Reception:
         if role_name not in work_roles(self.cfg) or not task:
             return False, f"role must be one of {work_roles(self.cfg)} and task must not be empty"
         rc = self.cfg.roles[role_name]
-        if role_name == "lead" and rc.partner:
-            return self._pair(task, progress)
+        if rc.partner:
+            return self._pair(role_name, task, progress)
         resume = self.store.resume_for("roles", rc) if args.get("continue") else None
         cut = cut_off_session(self.opts.workdir, rc, task, subtask=False)
         prompt = None
@@ -188,7 +192,7 @@ class Reception:
                     log.write(f"[{spec.describe()}] {event.kind}: {event.text[:500]}\n")
                     log.flush()
                 if event.kind == TOOL_CALL:
-                    progress(f"{ROLE_ICONS.get(role_name, '•')} {spec.provider}: {event.text[:150]}")
+                    progress(f"{role_icon(role_name)} {spec.provider}: {event.text[:150]}")
 
             if resume:
                 note(f"🔁 continuing {role_name}'s " + ("cut-off job" if prompt else "previous session"))
@@ -200,7 +204,7 @@ class Reception:
 
         chain = reviewed.chain
         mark = "✅" if chain.ok else ("🛑" if chain.out_of_quota else "❌")
-        parts = [f"{mark} {ROLE_ICONS.get(role_name, '')} {role_name} job {status}", f"📂 log: {log_path}"]
+        parts = [f"{mark} {role_icon(role_name)} {role_name} job {status}", f"📂 log: {log_path}"]
         if reviewed.handoffs:
             parts.append("🔄 handover notes: " + ", ".join(str(p) for p in reviewed.handoffs))
         if reviewed.approved is False and reviewed.reviews:
@@ -211,19 +215,20 @@ class Reception:
         parts.append(reviewed.final_text or "(the agent gave no final message)")
         return chain.ok, "\n".join(parts)
 
-    def _pair(self, task: str, progress: mcpserver.Progress) -> tuple[bool, str]:
-        """A lead pair: both agents discuss the task, agree, and implement it
+    def _pair(self, role_name: str, task: str, progress: mcpserver.Progress) -> tuple[bool, str]:
+        """A pair: both agents discuss the task, agree, and implement it
         when they agree it should be done."""
         from . import pair as pair_mod
+        icon = role_icon(role_name)
 
         def on_event(member, spec, event) -> None:
             if event.kind == TOOL_CALL:
-                progress(f"🧠 {spec.provider}: {event.text[:150]}")
+                progress(f"{icon} {spec.provider}: {event.text[:150]}")
 
         pair = pair_mod.Pair(self.cfg, self.providers, self.opts, on_notice=progress, on_event=on_event,
-                             on_impl_event=lambda spec, event: on_event(None, spec, event))
+                             on_impl_event=lambda spec, event: on_event(None, spec, event), role=role_name)
         result = pair.turn(task)
-        head = f"🧠 lead pair ({' ⇄ '.join(result.members) or 'nobody available'})"
+        head = f"{icon} {role_name} pair ({' ⇄ '.join(result.members) or 'nobody available'})"
         if result.implemented:
             head += f"; implemented: {result.impl_status}"
         return result.ok, f"{head}\n📂 discussion: {result.log}\n\n{result.answer}"

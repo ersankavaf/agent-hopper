@@ -288,7 +288,7 @@ def _summary(cfg: config_mod.Config) -> None:
         elif role.critic:
             say(gray(f"   {display.icon('critic', out)} critic   ") + display.agent_text(role.critic, out)
                 + gray(f"  (max {role.critic_rounds} rounds)"))
-        if role.name in config_mod.ROLES_WITH_ACCESS:
+        if role.name != config_mod.RECEPTIONIST:
             if role.access:
                 say(gray("   access      ") + display.access_tag(role.access, out))
             else:
@@ -444,17 +444,17 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
     role_name = args.role
     if role_name == "auto":
         if args.from_handoff:
-            role_name = "lead"
+            role_name = cfg.default_role() or "lead"
         else:
             chosen = router_mod.route(cfg, task, providers, workdir=opts.workdir, on_notice=on_notice)
             role_name = chosen.role
             on_notice(f"receptionist: {chosen.role} ({chosen.reason})" if chosen.by_receptionist
                       else f"routing to {chosen.role}: {chosen.reason}")
-    if role_name not in cfg.roles:
-        raise SystemExit(f"error: the config has no [roles.{role_name}]")
+    if role_name not in cfg.work_roles():
+        raise SystemExit(f"error: no working role named {role_name} (roles: {', '.join(cfg.work_roles())})")
     from . import pair as pair_mod
-    if role_name == "lead" and pair_mod.has_pair(cfg) and not args.from_handoff:
-        return _run_pair(cfg, task, providers, opts, args, on_notice, on_event)
+    if pair_mod.has_pair(cfg, role_name) and not args.from_handoff:
+        return _run_pair(cfg, task, providers, opts, args, on_notice, on_event, role_name)
     try:
         role, reviewed = orchestrator.run_role(cfg, role_name, task, providers=providers, opts=opts,
                                                on_event=on_event, on_notice=on_notice, prompt=prompt,
@@ -485,9 +485,9 @@ def cmd_run_chain(args: argparse.Namespace) -> int:
     return EXIT_QUOTA if chain.out_of_quota else 1
 
 
-def _run_pair(cfg, task, providers, opts, args, on_notice, on_event) -> int:
-    """`run` with a lead pair: one turn of the pair's discussion (and the
-    implementation, when they agree and the task asks for a change)."""
+def _run_pair(cfg, task, providers, opts, args, on_notice, on_event, role: str = "lead") -> int:
+    """`run` on a role with a partner: one turn of the pair's discussion (and
+    the implementation, when they agree and the task asks for a change)."""
     from . import pair as pair_mod
 
     def on_member_event(member, spec, event):
@@ -501,7 +501,7 @@ def _run_pair(cfg, task, providers, opts, args, on_notice, on_event) -> int:
             print(display.markdown(text, sys.stdout), flush=True)
 
     pair = pair_mod.Pair(cfg, providers, opts, on_notice=on_notice, on_event=on_member_event,
-                         on_impl_event=on_event, on_answer=on_answer)
+                         on_impl_event=on_event, on_answer=on_answer, role=role)
     try:
         result = pair.turn(task)
     except KeyboardInterrupt:
@@ -525,10 +525,10 @@ def cmd_mcp_delegate(args: argparse.Namespace) -> int:
         print("agent-hopper mcp-delegate: no config", file=sys.stderr)
         return 2
     workdir = Path(args.cwd).resolve()
-    nested = bool(os.environ.get(delegate_mod.SUBTASK_ENV))
-    os.environ[delegate_mod.SUBTASK_ENV] = "1"  # inherited by every agent a subtask starts
+    refuse = delegate_mod.refusal(cfg, args.role, os.environ.get(delegate_mod.SUBTASK_ENV))
     _exit_on_signals()
-    delegate_mod.serve(cfg, delegate_mod.make_subtask_runner(cfg, workdir, args.max_access), nested=nested)
+    delegate_mod.serve(cfg, delegate_mod.make_subtask_runner(cfg, workdir, args.max_access), role=args.role,
+                       refuse=refuse)
     return 0
 
 
@@ -570,8 +570,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("run", help="run one agent headless and stream what it does")
     r.add_argument("prompt", nargs="?", help="the task; '-' reads it from stdin")
-    r.add_argument("--role", default="auto", choices=["auto", *router_mod.WORK_ROLES],
-                   help="which role does the task; auto (default) lets the receptionist decide")
+    r.add_argument("--role", default="auto",
+                   help="which role does the task (a role in the config); auto (default) lets the receptionist "
+                        "decide")
     r.add_argument("--provider", help="run this provider directly instead of a configured role")
     r.add_argument("--model", help="override the model")
     r.add_argument("--effort", help="override the effort level")
@@ -617,8 +618,9 @@ def build_parser() -> argparse.ArgumentParser:
     sl.add_argument("--cwd")
     sl.set_defaults(func=cmd_statusline)
 
-    m = sub.add_parser("mcp-delegate")  # started by the lead agent's CLI; hidden by the metavar above
+    m = sub.add_parser("mcp-delegate")  # started by a delegating role's CLI; hidden by the metavar above
     m.add_argument("--cwd", required=True)
+    m.add_argument("--role", default="lead", help="the role whose delegate tool this is")
     m.add_argument("--max-access", choices=list(run_mod.ACCESS_LEVELS))
     m.set_defaults(func=cmd_mcp_delegate)
 

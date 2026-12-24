@@ -1,6 +1,6 @@
 """The receptionist: a cheap agent that reads the user's request and picks the
-role that should do it. Only requests from the user go through it; when the
-lead splits work it delegates directly (see delegate.py).
+role that should do it. Only requests from the user go through it; a role that
+splits work delegates directly (see delegate.py).
 """
 
 from __future__ import annotations
@@ -14,17 +14,15 @@ from pathlib import Path
 from . import config as config_mod
 from .providers.base import Provider
 
-WORK_ROLES = ("lead", "mid", "simple")
-
 ROUTER_PROMPT = """You are the receptionist of a team of AI agents. Read the request below and decide \
 which agent should handle it. Do not do the work yourself.
 
 Agents:
 {roles}
 
-Choose `lead` for anything that needs understanding a problem, design decisions, several steps, or \
-splitting into subtasks. Choose a cheaper agent only when the request is clearly within its reach. \
-When unsure, choose `lead`.
+Choose the agent whose job fits the request best. Work that needs understanding a problem, design \
+decisions, several steps or splitting into subtasks goes to the strongest fitting agent; a cheaper one only \
+when the request is clearly within its reach. When unsure, choose `{default}`.
 
 Reply with JSON only, no other text:
 {{"role": "<one of: {names}>", "reason": "<one short sentence>"}}
@@ -43,13 +41,14 @@ class Route:
 
 
 def available_roles(cfg: config_mod.Config) -> list[str]:
-    return [r for r in WORK_ROLES if r in cfg.roles]
+    return cfg.work_roles()
 
 
 def router_prompt(cfg: config_mod.Config, request: str) -> str:
     roles = available_roles(cfg)
-    described = "\n".join(f"- {r}: {config_mod.ROLES[r]} ({cfg.roles[r].primary.describe()})" for r in roles)
-    return ROUTER_PROMPT.format(roles=described, names=", ".join(roles), request=request.strip())
+    described = "\n".join(f"- {r}: {cfg.roles[r].about} ({cfg.roles[r].primary.describe()})" for r in roles)
+    return ROUTER_PROMPT.format(roles=described, names=", ".join(roles), request=request.strip(),
+                                default=cfg.default_role())
 
 
 def parse_route(text: str, allowed: list[str]) -> tuple[str, str] | None:
@@ -74,12 +73,13 @@ def route(cfg: config_mod.Config, request: str, providers: dict[str, Provider], 
 
     notice = on_notice or (lambda text: None)
     allowed = available_roles(cfg)
-    if "receptionist" not in cfg.roles:
-        return Route("lead", "no receptionist configured", False)
+    default = cfg.default_role() or ""
+    if config_mod.RECEPTIONIST not in cfg.roles:
+        return Route(default, "no receptionist configured", False)
     if len(allowed) == 1:
         return Route(allowed[0], "only one role configured", False)
 
-    runner = HandoverRunner(cfg.roles["receptionist"], cfg.handover, providers, workdir=workdir,
+    runner = HandoverRunner(cfg.roles[config_mod.RECEPTIONIST], cfg.handover, providers, workdir=workdir,
                             access="read-only", timeout=timeout, on_notice=notice)
     chain = runner.run(router_prompt(cfg, request))
     # The receptionist's own handover notes are noise for the user's project.
@@ -88,5 +88,5 @@ def route(cfg: config_mod.Config, request: str, providers: dict[str, Provider], 
     parsed = parse_route(chain.final_text, allowed) if chain.ok else None
     if parsed is None:
         why = "the receptionist could not decide" if chain.ok else "the receptionist is unavailable"
-        return Route("lead", why, False)
+        return Route(default, why, False)
     return Route(parsed[0], parsed[1], True)

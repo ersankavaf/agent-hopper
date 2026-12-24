@@ -13,9 +13,8 @@ from collections.abc import Callable
 
 from .config import (
     ACCESS_LEVELS,
+    RECEPTIONIST,
     ROLES,
-    ROLES_WITH_ACCESS,
-    ROLES_WITH_CRITIC,
     AgentSpec,
     Config,
     ConfigError,
@@ -123,7 +122,7 @@ def interactive(providers: dict[str, Provider], ask: Ask, say: Say,
                                    suggested=suggested, tier=tier, avoid=(provider.name,))
 
         access = None
-        if tier in ROLES_WITH_ACCESS:
+        if tier != RECEPTIONIST:
             hint = "full lets it run shell commands such as ffmpeg"
             answer = ask(f"    access (read-only / workspace-write / full; empty = run default; {hint})", "").strip()
             if answer and answer not in ACCESS_LEVELS:
@@ -131,7 +130,7 @@ def interactive(providers: dict[str, Provider], ask: Ask, say: Say,
             access = answer or None
 
         critic, rounds = None, 2
-        if tier in ROLES_WITH_CRITIC:
+        if tier != RECEPTIONIST:
             want = yes(ask("    add a critic that reviews this role's work? (y/n)",
                             "y" if tier == "lead" and others else "n"))
             if want:

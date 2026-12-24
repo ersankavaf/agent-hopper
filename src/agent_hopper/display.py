@@ -82,6 +82,7 @@ ICONS = {  # name: (emoji, ascii)
     "web": ("🌐", "w"), "tool": ("🔧", "-"), "log": ("📂", "L"), "wait": ("⏳", ".."),
     "receptionist": ("💁", "R"), "lead": ("🧠", "L"), "mid": ("👷", "M"), "simple": ("⚡", "S"),
     "critic": ("🔍", "C"), "installed": ("🟢", "+"), "missing": ("⚪", "-"), "team": ("👥", "T"),
+    "role": ("🔹", "*"),  # a role with a name of its own
 }
 
 
@@ -97,7 +98,8 @@ PROVIDER_COLORS = {"claude": "38;5;209", "codex": "38;5;79", "antigravity": "38;
 
 def role_tag(role: str, stream: TextIO | None = None) -> str:
     """'🧠 lead' in the role's color."""
-    return f"{icon(role, stream)} " + style(role, BOLD, ROLE_COLORS.get(role, CYAN), stream=stream)
+    return f"{icon(role if role in ICONS else 'role', stream)} " + style(role, BOLD, ROLE_COLORS.get(role, CYAN),
+                                                                       stream=stream)
 
 
 def provider_name(name: str, stream: TextIO | None = None) -> str:

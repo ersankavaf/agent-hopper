@@ -1,14 +1,18 @@
-"""Delegation: lets the lead agent hand subtasks to the mid and simple roles.
+"""Delegation: lets a role hand subtasks to the roles in its `delegates_to`
+(by default, lead to mid and simple; see Config.delegates).
 
-agent-hopper gives the lead agent one extra tool, `delegate(role, task)`,
-through a small stdio MCP server (this module). Both Claude Code and Codex
-can load MCP servers per run, so delegation works the same for any provider
-whose plugin passes `RunRequest.mcp_servers` on to its CLI.
+agent-hopper gives the role's agent one extra tool, `delegate(role, task)`,
+through a small stdio MCP server (this module), started for that one role.
+Both Claude Code and Codex can load MCP servers per run, so delegation works
+the same for any provider whose plugin passes `RunRequest.mcp_servers` on to
+its CLI.
 
 A delegated subtask runs as a full role chain (HandoverRunner), so it gets
-the role's own provider/model/effort and automatic handover. Subtasks run one
-at a time: they share the working directory, and parallel edits would clash.
-Progress is logged to <workdir>/.agent-hopper/logs/.
+the role's own provider/model/effort and automatic handover; a role with a
+partner runs it as a pair. A subtask's role may delegate further, to its own
+`delegates_to` (config check refuses circles). Subtasks run one at a time:
+they share the working directory, and parallel edits would clash. Progress is
+logged to <workdir>/.agent-hopper/logs/.
 """
 
 from __future__ import annotations
@@ -27,30 +31,31 @@ from . import status as status_mod
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
 from .sessions import RESUME_NOTE, SessionStore, cut_off_session
 
-# Set in the environment of every agent a subtask runs. A delegate server
-# started inside a subtask offers no tools, so only the lead can delegate,
-# even when a provider (agy) loads MCP servers from a shared workspace file.
+# The role of the subtask an agent is running, set in the environment of every
+# agent a subtask starts. A delegate server serves only the role it was started
+# for, and inside a subtask only that subtask's own role, so an agent cannot
+# use another role's tool, even when a provider (agy) loads MCP servers from a
+# shared workspace file.
 SUBTASK_ENV = "AGENT_HOPPER_SUBTASK"
 
 SERVER_NAME = "agent_hopper"
 TOOL = "delegate"
-DELEGATE_ROLES = ("mid", "simple")
 LOG_DIR = Path(".agent-hopper") / "logs"
 
 
-def delegate_roles(cfg: config_mod.Config) -> list[str]:
-    return [r for r in DELEGATE_ROLES if r in cfg.roles]
+def delegate_roles(cfg: config_mod.Config, role: str = "lead") -> list[str]:
+    return cfg.delegates(role)
 
 
-def lead_instructions(cfg: config_mod.Config) -> str:
-    """Appended to the lead agent's system prompt when delegation is available."""
-    roles = delegate_roles(cfg)
+def delegator_instructions(cfg: config_mod.Config, role: str) -> str:
+    """Appended to a role's system prompt when it can delegate."""
+    roles = delegate_roles(cfg, role)
+    about = cfg.roles[role].about
     lines = [
-        "You are the lead agent of a team run by agent-hopper. You understand the problem, design the "
-        "solution, split the work and review the results. Keep the hard parts (design, tricky code, final "
-        "review) for yourself.",
+        f"You are the {role} agent of a team run by agent-hopper" + (f": {about}." if about else ".")
+        + " Keep the hard parts (design, tricky code, final review) for yourself.",
         "",
-        f"Hand easier subtasks to cheaper agents with the `{TOOL}` tool "
+        f"Hand subtasks to the other agents with the `{TOOL}` tool "
         f"(it may appear as mcp__{SERVER_NAME}__{TOOL}):",
     ]
     for r in roles:
@@ -58,7 +63,8 @@ def lead_instructions(cfg: config_mod.Config) -> str:
         can = {"read-only": "can only read files", "workspace-write": "can edit files but cannot run commands",
                "full": "can edit files and run shell commands (e.g. ffmpeg, tests)"}
         access = can.get(config_mod.effective_access(rc.access, None), "")
-        lines.append(f"- {r}: {config_mod.ROLES[r]} (agent: {rc.primary.describe()}; {access})")
+        pair = f", with {rc.partner.describe()} as a pair that checks the result" if rc.partner else ""
+        lines.append(f"- {r}: {rc.about} (agent: {rc.primary.describe()}{pair}; {access})")
     lines += [
         "",
         "Rules for delegating:",
@@ -77,16 +83,16 @@ PARENT_JOB_ENV = "AGENT_HOPPER_PARENT_JOB"
 
 
 def server_spec(config_path: Path, workdir: Path, max_access: str | None = None,
-                parent_job: str | None = None) -> McpServer:
-    """max_access: the run's --access, a ceiling for every subtask (None: roles use their own level)."""
-    """How to launch this module as an MCP server for a lead agent's CLI."""
+                parent_job: str | None = None, role: str = "lead") -> McpServer:
+    """How to launch this module as the MCP server of `role`'s agent.
+    max_access: the run's --access, a ceiling for every subtask (None: roles use their own level)."""
     command, *prefix = proc.self_command()
     pythonpath = proc.self_pythonpath()
     return McpServer(
         name=SERVER_NAME,
         command=command,
         args=(*prefix, "--config", str(Path(config_path).resolve()), "mcp-delegate",
-              "--cwd", str(Path(workdir).resolve()),
+              "--cwd", str(Path(workdir).resolve()), "--role", role,
               *(("--max-access", max_access) if max_access else ())),
         env=(*((("PYTHONPATH", pythonpath),) if pythonpath else ()),
              *(((PARENT_JOB_ENV, parent_job),) if parent_job else ())),
@@ -96,12 +102,12 @@ def server_spec(config_path: Path, workdir: Path, max_access: str | None = None,
 
 # ------------------------------------------------------------------ the server
 
-def tool_definition(cfg: config_mod.Config) -> dict[str, Any]:
-    roles = delegate_roles(cfg)
-    described = "; ".join(f"{r} = {config_mod.ROLES[r]} ({cfg.roles[r].primary.describe()})" for r in roles)
+def tool_definition(cfg: config_mod.Config, role: str = "lead") -> dict[str, Any]:
+    roles = delegate_roles(cfg, role)
+    described = "; ".join(f"{r} = {cfg.roles[r].about} ({cfg.roles[r].primary.describe()})" for r in roles)
     return {
         "name": TOOL,
-        "description": ("Give a self-contained subtask to a cheaper agent and wait for its result. "
+        "description": ("Give a self-contained subtask to another agent of the team and wait for its result. "
                         f"Roles: {described}. The agent works in the same directory and does not see "
                         "your conversation, so include every detail it needs."),
         "inputSchema": {
@@ -128,8 +134,11 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
     store = SessionStore(workdir)
 
     def run_subtask(role: str, task: str, continue_previous: bool = False) -> tuple[bool, str]:
+        os.environ[SUBTASK_ENV] = role  # inherited by every agent this subtask starts
         providers = {}
         rc = cfg.roles[role]
+        if rc.partner:
+            return _pair_subtask(cfg, role, task, workdir, max_access)
         for spec in [rc.primary, *rc.fallbacks]:
             if spec.provider not in providers:
                 try:
@@ -161,7 +170,14 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
 
             access = config_mod.effective_access(rc.access, max_access)
             log.write(f"» {role} access: {access}\n")
+            system, servers = None, []
+            doer = providers.get(rc.primary.provider)
+            if delegate_roles(cfg, role) and doer is not None and doer.supports_mcp:
+                system = delegator_instructions(cfg, role)
+                servers = [server_spec(cfg.path, workdir, max_access, parent_job=job.data["id"], role=role)]
+                log.write(f"» {role} can delegate to: {', '.join(delegate_roles(cfg, role))}\n")
             runner = ReviewedRunner(rc, cfg.handover, providers, workdir=workdir, access=access,
+                                    system_prompt=system, mcp_servers=servers,
                                     on_event=on_event, on_notice=on_notice, on_session=on_session)
             resume = store.resume_for("subtasks", rc) if continue_previous else None
             prompt = None
@@ -198,18 +214,53 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
     return run_subtask
 
 
+def _pair_subtask(cfg: config_mod.Config, role: str, task: str, workdir: Path,
+                  max_access: str | None) -> tuple[bool, str]:
+    """A subtask for a role with a partner: the pair thinks it through, and
+    one of them does it while the other checks the result."""
+    from . import orchestrator
+    from . import pair as pair_mod
+    opts = orchestrator.RunOptions(workdir=workdir, access=max_access)
+    providers = orchestrator.load_providers(cfg, lambda text: None)
+    job = status_mod.JobBoard(workdir).start(role, task, parent=os.environ.get(PARENT_JOB_ENV))
+    try:
+        result = pair_mod.Pair(cfg, providers, opts, role=role).turn(task)
+    except BaseException:
+        job.finish("stopped")
+        raise
+    job.finish("done" if result.ok else "failed")
+    head = (f"{role} subtask {'finished' if result.ok else 'FAILED'} (pair: "
+            f"{' and '.join(result.members) or 'nobody had quota'}; discussion: {result.log})")
+    if result.implemented:
+        head += f"\nImplemented: {result.impl_status}"
+    return result.ok, f"{head}\n\n{result.answer}"
+
+
 def _describe(resume) -> str | None:
     return f"{resume[0].describe()} session {resume[1]}" if resume else None
 
 
-def serve(cfg: config_mod.Config, run_subtask: SubtaskRunner, *, stdin: TextIO = sys.stdin,
-          stdout: TextIO = sys.stdout, nested: bool = False) -> None:
-    """Serve the delegate tool over stdio.
+def refusal(cfg: config_mod.Config, role: str, subtask_role: str | None) -> str | None:
+    """Why the delegate server of `role` must not offer its tool, or None.
+    subtask_role: the SUBTASK_ENV of the process (the subtask it runs in)."""
+    if role not in cfg.roles:
+        return f"there is no role named {role}; do this subtask yourself"
+    if subtask_role and subtask_role != role:
+        return f"delegate belongs to the {role} agent, not to this {subtask_role} subtask; do it yourself"
+    if not delegate_roles(cfg, role):
+        return f"the {role} role delegates to nobody (delegates_to); do this subtask yourself"
+    return None
 
-    nested: the server was started by an agent that is itself a subtask; it
-    then lists no tools and refuses calls.
-    """
-    definition = tool_definition(cfg)
+
+def serve(cfg: config_mod.Config, run_subtask: SubtaskRunner, *, stdin: TextIO = sys.stdin,
+          stdout: TextIO = sys.stdout, role: str = "lead", refuse: str | None = None,
+          nested: bool = False) -> None:
+    """Serve `role`'s delegate tool over stdio. refuse: list no tools and
+    answer every call with this (see refusal); nested is the old name for a
+    refusal inside a subtask."""
+    if nested and refuse is None:
+        refuse = "delegate is only available to the lead agent; do this subtask yourself"
+    definition = tool_definition(cfg, role)
     allowed = definition["inputSchema"]["properties"]["role"]["enum"]
 
     def handle(args: dict[str, Any], progress) -> tuple[bool, str]:
@@ -221,7 +272,7 @@ def serve(cfg: config_mod.Config, run_subtask: SubtaskRunner, *, stdin: TextIO =
         return run_subtask(role, task)
 
     mcpserver.serve([mcpserver.Tool(definition, handle)], stdin=stdin, stdout=stdout, on_close=run_mod.shut_down,
-                    refuse="delegate is only available to the lead agent; do this subtask yourself" if nested else None)
+                    refuse=refuse)
 
 
 def _version() -> str:

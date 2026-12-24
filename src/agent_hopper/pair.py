@@ -357,9 +357,15 @@ class TurnResult:
     shown: bool = False  # on_answer was called
 
 
+def pair_dir(workdir: Path, role: str = "lead") -> Path:
+    """Where a role's pair keeps its state. The lead's is .agent-hopper/pair/
+    (as before roles could have any name), other roles' under roles/<role>/."""
+    return Path(workdir) / PAIR_DIR / ("" if role == "lead" else f"roles/{role}")
+
+
 class PairStore:
-    def __init__(self, workdir: Path) -> None:
-        self.dir = Path(workdir) / PAIR_DIR
+    def __init__(self, workdir: Path, role: str = "lead") -> None:
+        self.dir = pair_dir(workdir, role)
         self.state_path, self.turns_path = self.dir / "state.json", self.dir / "turns.jsonl"
 
     def load_state(self) -> dict[str, Any]:
@@ -439,9 +445,9 @@ class PairStore:
             path.unlink(missing_ok=True)
 
 
-def has_pair(cfg: Config) -> bool:
-    lead = cfg.roles.get("lead")
-    return bool(lead and lead.partner)
+def has_pair(cfg: Config, role: str = "lead") -> bool:
+    rc = cfg.roles.get(role)
+    return bool(rc and rc.partner)
 
 
 # ------------------------------------------------------------------ pair
@@ -456,22 +462,24 @@ class Pair:
     def __init__(self, cfg: Config, providers: dict[str, Provider], opts: orchestrator.RunOptions, *,
                  on_notice: Notice | None = None, on_event: EventHook | None = None,
                  on_impl_event: Callable[..., None] | None = None, on_answer: Say | None = None,
-                 step_timeout: float = STEP_TIMEOUT) -> None:
-        """on_answer gets the pair's answer as soon as it is ready, before any
-        implementation starts (whose progress then goes to on_impl_event)."""
-        lead = cfg.roles["lead"]
-        if lead.partner is None:
-            raise ValueError("[roles.lead] has no partner")
+                 step_timeout: float = STEP_TIMEOUT, role: str = "lead") -> None:
+        """The pair of `role` (any role with a partner). on_answer gets the
+        pair's answer as soon as it is ready, before any implementation starts
+        (whose progress then goes to on_impl_event)."""
+        rc = cfg.roles[role]
+        if rc.partner is None:
+            raise ValueError(f"[roles.{role}] has no partner")
         self.cfg, self.providers, self.opts = cfg, providers, opts
-        self.lead = lead
+        self.role = role
+        self.lead = rc  # the role's config: the chair is its primary agent
         self.notice = on_notice or (lambda text: None)
         self.on_event = on_event or (lambda member, spec, event: None)
         self.on_impl_event = on_impl_event or (lambda spec, event: None)
         self.on_answer = on_answer or (lambda text: None)
         self.step_timeout = step_timeout
-        self.store = PairStore(opts.workdir)
-        self.a = Member("a", RoleConfig("lead", lead.primary, list(lead.fallbacks)))
-        self.b = Member("b", RoleConfig("lead-partner", lead.partner, list(lead.partner_fallbacks)))
+        self.store = PairStore(opts.workdir, role)
+        self.a = Member("a", RoleConfig(role, rc.primary, list(rc.fallbacks)))
+        self.b = Member("b", RoleConfig(f"{role}-partner", rc.partner, list(rc.partner_fallbacks)))
         self.last: dict[str, Any] = {}  # the last turn's full discussion, for /details
         self._last_text: dict[str, str] = {}
         self._turn_log: Path | None = None
@@ -793,15 +801,14 @@ class Pair:
         # If the doer runs out mid-work, the other member takes over first: it knows the discussion.
         order = [other.spec, other.chain.primary, *other.chain.fallbacks, doer.chain.primary, *doer.chain.fallbacks]
         fallbacks = [s for s in dict.fromkeys(x for x in order if x) if s != doer_spec]
-        role = RoleConfig("lead", doer_spec, fallbacks,
-                          critic=checker.spec if checker else None, critic_rounds=lead.critic_rounds,
-                          access=lead.access)
-        cfg = dataclasses.replace(self.cfg, roles={**self.cfg.roles, "lead": role})
+        role = dataclasses.replace(lead, primary=doer_spec, fallbacks=fallbacks,
+                                   critic=checker.spec if checker else None, partner=None, partner_fallbacks=[])
+        cfg = dataclasses.replace(self.cfg, roles={**self.cfg.roles, self.role: role})
         self.notice(f"pair: {doer.name} implements" + (f", {checker.name} reviews" if checker else ""))
         task = f"{plan}\n\n(The user's request: {message[:1000]})"
         resume = (doer_spec, doer.session) if doer.session else None
         critic_resume = checker.session if checker and checker.spec == role.critic else None
-        _, reviewed = orchestrator.run_role(cfg, "lead", task, providers=self.providers, opts=self.opts,
+        _, reviewed = orchestrator.run_role(cfg, self.role, task, providers=self.providers, opts=self.opts,
                                             on_event=self.on_impl_event, on_notice=self.notice,
                                             prompt=IMPLEMENT.format(plan=plan, message=_quote(message)),
                                             resume=resume,

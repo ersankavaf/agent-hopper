@@ -35,6 +35,11 @@ QUOTA_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") /
 QUOTA_REFRESH_S = 180
 
 ROLE_ICONS = {"receptionist": "💁", "lead": "🧠", "mid": "👷", "simple": "⚡", "partner": "🤝"}
+OTHER_ROLE_ICON = "🔹"  # a role with a name of its own
+
+
+def role_icon(role: str) -> str:
+    return ROLE_ICONS.get(role, OTHER_ROLE_ICON)
 STATE_ICONS = {"running": "⏳", "done": "✅", "failed": "❌", "quota": "🛑", "stopped": "⛔"}
 SHORT = {"antigravity": "agy"}
 
@@ -276,7 +281,7 @@ def build(cfg: Config, workdir: Path, *, live: dict[str, list[dict[str, Any]]] |
     # 1. the team
     team = [Seg("🐇 agent-hopper", "brand", True)]
     for name, role in cfg.roles.items():
-        team += [gray("  "), Seg(f"{ROLE_ICONS.get(name, '•')} ", None), Seg(_model(role.primary), role.primary.provider)]
+        team += [gray("  "), Seg(f"{role_icon(name)} ", None), Seg(_model(role.primary), role.primary.provider)]
         if role.partner:
             team += [gray("⇄"), Seg(_model(role.partner), role.partner.provider)]
     status.lines.append(team)
@@ -325,7 +330,7 @@ def build(cfg: Config, workdir: Path, *, live: dict[str, list[dict[str, Any]]] |
 def _job_line(job: dict[str, Any], now: float, indent: str) -> list[Seg]:
     role, state = job.get("role", "?"), job.get("state", "running")
     segs = [Seg(indent, "gray")] if indent else []
-    segs += [Seg(f"{STATE_ICONS.get(state, '•')} "), Seg(f"{ROLE_ICONS.get(role, '•')} {role}", role, True)]
+    segs += [Seg(f"{STATE_ICONS.get(state, '•')} "), Seg(f"{role_icon(role)} {role}", role, True)]
     agent = job.get("agent") or ""
     if agent:
         provider = agent.split(" ", 1)[0]
