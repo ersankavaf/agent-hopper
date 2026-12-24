@@ -17,8 +17,8 @@ jobs:
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Tests
@@ -29,8 +29,8 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/ruff-action@v3
+      - uses: actions/checkout@v7
+      - uses: astral-sh/ruff-action@v4
         with:
           args: check src tests
 
@@ -40,20 +40,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, container: "python:3.13-slim-bullseye" }
+          - { runner: ubuntu-24.04, container: "quay.io/pypa/manylinux_2_28_x86_64" }
           - { runner: macos-latest }
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     steps:
-      - uses: actions/checkout@v4
-      - if: ${{ !matrix.container }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - if: ${{ matrix.container }}
-        run: apt-get update -qq && apt-get install -y -qq binutils curl
-      - run: python -m pip install pyinstaller
-      - run: python packaging/build.py
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      # A standalone Python (PyInstaller needs one built with a shared library).
+      - run: uvx --python 3.13 --from pyinstaller python packaging/build.py
+        env:
+          UV_PYTHON_PREFERENCE: only-managed
       - name: Install with install.sh
         run: |
           cd dist && (sha256sum *.tar.gz 2>/dev/null || shasum -a 256 *.tar.gz) > SHA256SUMS && cd ..

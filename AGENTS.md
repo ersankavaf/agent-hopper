@@ -22,7 +22,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -t .   # all tests, ~15 s
 PYTHONPATH=src python3 -m unittest tests.test_pair          # one module
 uvx ruff check src tests                                     # lint (rules in pyproject.toml)
 uvx ruff check src tests --fix                               # safe autofixes
-uvx --python 3.13 --from pyinstaller python packaging/build.py  # prebuilt executable in dist/
+UV_PYTHON_PREFERENCE=only-managed uvx --python 3.13 --from pyinstaller python packaging/build.py  # prebuilt, in dist/
 PYTHONPATH=src python3 -m agent_hopper --help                # run from the checkout
 ```
 

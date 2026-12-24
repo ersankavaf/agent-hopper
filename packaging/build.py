@@ -1,6 +1,6 @@
 """Build the prebuilt agent-hopper for this machine: dist/agent-hopper-<os>-<arch>.tar.gz
 
-    uvx --python 3.13 --from pyinstaller python packaging/build.py
+    UV_PYTHON_PREFERENCE=only-managed uvx --python 3.13 --from pyinstaller python packaging/build.py
 
 The archive holds one folder, agent-hopper/, with the executable and the Python
 it runs on, so users need neither Python nor uv (see install.sh). PyInstaller

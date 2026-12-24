@@ -4,11 +4,13 @@ import io
 import json
 import os
 import tempfile
+import threading
 import tomllib
 import unittest
 from pathlib import Path
 
-from agent_hopper import config, delegate, router
+from agent_hopper import config, delegate, mcpserver, router
+from agent_hopper import run as run_mod
 from agent_hopper.proc import JsonRpcStdioClient
 from tests.test_handover import FakeProvider, done, init, say
 
@@ -36,6 +38,12 @@ def rpc(*messages):
 
 
 class ServerTests(unittest.TestCase):
+    def tearDown(self):
+        # The server stops running agents (run.shut_down) when stdin closes
+        # while a call is still running, which depends on timing. Never let
+        # that leak into other tests.
+        run_mod.SHUTDOWN.clear()
+
     def serve(self, *messages, runner=None):
         out = io.StringIO()
         calls = []
@@ -68,6 +76,25 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(replies[4]["result"]["isError"])  # lead is not delegable
         self.assertEqual(replies[5]["error"]["code"], -32601)
         self.assertEqual(calls, [("simple", "rename x to y")])
+
+    def test_closing_stdin_mid_call_stops_the_running_calls(self):
+        started, release, closed = threading.Event(), threading.Event(), []
+
+        def slow(arguments, progress):
+            started.set()
+            release.wait(5)
+            return "done"
+
+        class Stdin(io.StringIO):  # the client closes stdin only once the call has started
+            def __iter__(self):
+                yield rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": "work", "arguments": {}}})
+                started.wait(5)
+
+        tool = mcpserver.Tool({"name": "work", "description": "", "inputSchema": {"type": "object"}}, slow)
+        mcpserver.serve([tool], stdin=Stdin(), stdout=io.StringIO(),
+                        on_close=lambda: (closed.append(True), release.set()))
+        self.assertEqual(closed, [True])
 
     def test_nested_server_offers_no_tools(self):
         out = io.StringIO()
