@@ -275,19 +275,25 @@ def _summary(cfg: config_mod.Config) -> None:
         + gray(f"  ({', '.join(h.windows)})"))
     say()
     say(display.rule(f"{display.icon('team', out)} " + display.style("Team", display.BOLD, stream=out), out))
+    front = cfg.front_role()
     for role in cfg.roles.values():
         say()
-        say(display.pad(display.role_tag(role.name, out), 17) + display.agent_text(role.primary, out))
+        say(display.pad(display.role_tag(role.name, out), 17) + display.agent_text(role.primary, out)
+            + (gray("  ← you talk to this one") if role.name == front and len(cfg.roles) > 1 else ""))
+        if role.does:
+            say(gray("   does        ") + role.does)
         for fb in role.fallbacks:
             say(gray("   ↳ fallback  ") + display.agent_text(fb, out) + (gray("  (for the lead)") if role.partner else ""))
         if role.partner:
             say(gray("   ⇄ partner   ") + display.agent_text(role.partner, out)
-                + gray("  (thinks every request through with the lead, checks the result of its work)"))
+                + gray("  (thinks every request through with it, checks the result of its work)"))
             for fb in role.partner_fallbacks:
                 say(gray("   ↳ fallback  ") + display.agent_text(fb, out) + gray("  (for the partner)"))
         elif role.critic:
             say(gray(f"   {display.icon('critic', out)} critic   ") + display.agent_text(role.critic, out)
                 + gray(f"  (max {role.critic_rounds} rounds)"))
+        if targets := cfg.delegates(role.name):
+            say(gray("   hands to    ") + ", ".join(targets))
         if role.name != config_mod.RECEPTIONIST:
             if role.access:
                 say(gray("   access      ") + display.access_tag(role.access, out))
@@ -604,6 +610,7 @@ def build_parser() -> argparse.ArgumentParser:
     mp = sub.add_parser("mcp-pair")  # started by a lead pair's CLI; hidden by the metavar
     mp.add_argument("--cwd", required=True)
     mp.add_argument("--front", choices=["a", "b"], required=True)
+    mp.add_argument("--role", default="lead")
     mp.add_argument("--max-access", choices=list(run_mod.ACCESS_LEVELS))
     mp.add_argument("--statusline", action="store_true")
     mp.set_defaults(func=cmd_mcp_pair)
@@ -612,6 +619,7 @@ def build_parser() -> argparse.ArgumentParser:
     ph.add_argument("event", choices=["prompt", "stop"])
     ph.add_argument("--cwd", required=True)
     ph.add_argument("--front", choices=["a", "b"], required=True)
+    ph.add_argument("--role", default="lead")
     ph.set_defaults(func=cmd_pair_hook)
 
     sl = sub.add_parser("statusline")  # run by the receptionist CLI's status line; hidden by the metavar
@@ -661,13 +669,15 @@ def cmd_reception(args: argparse.Namespace) -> int:
 
     cfg = _checked_config(args)
     workdir = Path(getattr(args, "cwd", None) or ".").resolve()
-    rec = cfg.roles.get("receptionist")
-    if rec is None:
-        lead = cfg.roles.get("lead")
-        if lead and lead.partner:  # a lead pair: the lead's own CLI, the partner in the background
-            return cmd_pair_front(args, cfg)
-        display.notice("no receptionist in the config; using agent-hopper's own chat (messages go to lead)")
-        return cmd_chat(args)
+    front = cfg.front_role()
+    if front != config_mod.RECEPTIONIST:
+        if front and cfg.roles[front].partner:  # a pair: the chair's own CLI, the partner in the background
+            return cmd_pair_front(args, cfg, front)
+        if front:
+            return cmd_role_front(args, cfg, front)
+        display.error("the config has no roles")
+        return 2
+    rec = cfg.roles[config_mod.RECEPTIONIST]
     try:
         provider = registry.get(rec.primary.provider)()
     except registry.ProviderLoadError as exc:
@@ -716,10 +726,74 @@ def cmd_reception(args: argparse.Namespace) -> int:
     return 0  # not reached
 
 
-def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config) -> int:
-    """Plain `agent-hopper` with a lead pair: open the lead's own CLI (the
-    chair's, or the partner's if the chair is out of quota), with hooks that
-    send every message to the partner too, and the partner as tools."""
+def _delegate_servers(cfg: config_mod.Config, role: str, provider, workdir: Path, access: str | None) -> list:
+    """The delegate tool for a role you talk to in its own CLI, when it delegates."""
+    if not delegate_mod.delegate_roles(cfg, role) or not provider.supports_mcp:
+        return []
+    return [delegate_mod.server_spec(cfg.path, workdir, access, role=role)]
+
+
+def cmd_role_front(args: argparse.Namespace, cfg: config_mod.Config, role: str) -> int:
+    """Plain `agent-hopper` when the role you talk to has no partner: open that
+    role's own CLI, with its delegate tool when it hands subtasks on."""
+    import uuid
+
+    workdir = Path(getattr(args, "cwd", None) or ".").resolve()
+    rc = cfg.roles[role]
+    try:
+        provider = registry.get(rc.primary.provider)()
+    except registry.ProviderLoadError as exc:
+        display.error(str(exc))
+        return 2
+    if not provider.supports_lead_cli or not provider.is_installed():
+        why = "is not installed" if not provider.is_installed() else "cannot be opened as the role you talk to"
+        display.notice(f"{provider.display_name} {why}; using agent-hopper's own chat")
+        return cmd_chat(args)
+    store = SessionStore(workdir)
+    previous = store.agent("front", role)
+    resume = session_id = None
+    if getattr(args, "continue_", False):
+        if previous and previous.get("provider") == provider.name and previous.get("session_id"):
+            resume = previous["session_id"]
+        elif provider.name == "codex":
+            resume = "last"
+        else:
+            display.notice(f"no earlier {role} session in {provider.display_name} here; starting a new one")
+    elif provider.name == "claude":
+        session_id = str(uuid.uuid4())  # known now, so `agent-hopper -c` can reopen it
+    access = config_mod.effective_access(rc.access, getattr(args, "access", None))
+    servers = _delegate_servers(cfg, role, provider, workdir, getattr(args, "access", None))
+    about = rc.about
+    text = (f"You are the {role} agent of this project" + (f": {about}." if about else ".")
+            + " agent-hopper runs you; the user talks to you here.")
+    if servers:
+        text += "\n\n" + delegate_mod.delegator_instructions(cfg, role)
+    kind = None if getattr(args, "no_status", False) else provider.status_line
+    # Only a command status line: the delegate server has no status resource for Codex's footer.
+    status = StatusLine(command=_statusline_command(cfg.path, workdir), mcp_server="", mcp_tool="") \
+        if kind == "command" else None
+    command = provider.interactive_command(instructions=text, mcp_servers=servers, model=rc.primary.model,
+                                           effort=rc.primary.effort, status=status, resume=resume,
+                                           session_id=session_id, access=access)
+    if command is None:
+        display.notice(f"{provider.display_name} cannot take instructions and tools; using agent-hopper's own chat")
+        return cmd_chat(args)
+    if session_id:
+        store.set_agent("front", role, provider=provider.name, agent=rc.primary.describe(), session_id=session_id)
+    if not getattr(args, "quiet", False):
+        targets = delegate_mod.delegate_roles(cfg, role)
+        display.team_banner(cfg, sys.stderr, subtitle=f"{role} in {provider.display_name}",
+                            footer=(f"hands subtasks to: {', '.join(targets)}" if servers else "talking to one agent")
+                                   + ("   ·   continued" if resume else "   ·   continue later: agent-hopper -c"))
+    os.chdir(workdir)
+    os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})
+    return 0  # not reached
+
+
+def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config, role: str = "lead") -> int:
+    """Plain `agent-hopper` when the role you talk to is a pair: open its
+    chair's own CLI (or the partner's if the chair is out of quota), with hooks
+    that send every message to the partner too, and the partner as tools."""
     import shutil
     import uuid
 
@@ -729,11 +803,11 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config) -> int:
     workdir = Path(getattr(args, "cwd", None) or ".").resolve()
     providers = orchestrator.load_providers(cfg, display.warning)
     opts = orchestrator.RunOptions(workdir=workdir, access=getattr(args, "access", None))
-    pair = pair_mod.Pair(cfg, providers, opts)
+    pair = pair_mod.Pair(cfg, providers, opts, role=role)
     continuing = getattr(args, "continue_", False)
     if not continuing:  # a new conversation: new sessions for both
         pair.reset()
-        shutil.rmtree(workdir / front_mod.INBOX, ignore_errors=True)
+        shutil.rmtree(front_mod.inbox_dir(workdir, role), ignore_errors=True)
     def can_lead(spec: config_mod.AgentSpec) -> bool:
         provider = providers.get(spec.provider)
         return bool(provider and provider.supports_lead_cli and provider.is_installed())
@@ -745,7 +819,7 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config) -> int:
     member, spec = picked
     provider = providers.get(spec.provider)
     if provider is None or not provider.supports_lead_cli or not provider.is_installed():
-        display.notice(f"{spec.provider} cannot be the lead's CLI here; using agent-hopper's own chat")
+        display.notice(f"{spec.provider} cannot be the {role}'s CLI here; using agent-hopper's own chat")
         return cmd_chat(args)
 
     resume = session_id = None
@@ -766,24 +840,25 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config) -> int:
     if member is pair.b:
         display.notice(f"{pair.a.chain.primary.describe()} is out of quota: {spec.describe()} leads this session, "
                        f"and {pair.a.name} rejoins when its quota is back")
-    access = config_mod.effective_access(cfg.roles["lead"].access, getattr(args, "access", None))
-    hooks = front_mod.write_hooks(workdir, cfg.path, member.key)
+    access = config_mod.effective_access(cfg.roles[role].access, getattr(args, "access", None))
+    hooks = front_mod.write_hooks(workdir, cfg.path, member.key, role)
     kind = None if getattr(args, "no_status", False) else provider.status_line
     server = front_mod.server_spec(cfg.path, workdir, member.key, getattr(args, "access", None),
-                                   statusline=kind == "mcp")
+                                   statusline=kind == "mcp", role=role)
     status = StatusLine(command=_statusline_command(cfg.path, workdir), mcp_server=server.name,
                         mcp_tool="statusline") if kind else None
     command = provider.interactive_command(
         instructions=front_mod.instructions(pair, member, hooks=True, catch_up=catch_up),
-        mcp_servers=[server], model=spec.model, effort=spec.effort, status=status, resume=resume,
+        mcp_servers=[server, *_delegate_servers(cfg, role, provider, workdir, getattr(args, "access", None))],
+        model=spec.model, effort=spec.effort, status=status, resume=resume,
         session_id=session_id, access=access, hooks=hooks)
     if command is None:
         display.notice(f"{provider.display_name} cannot take instructions and tools; using agent-hopper's own chat")
         return cmd_chat(args)
     if not getattr(args, "quiet", False):
-        display.team_banner(cfg, sys.stderr, subtitle=f"lead in {provider.display_name}, "
+        display.team_banner(cfg, sys.stderr, subtitle=f"{role} in {provider.display_name}, "
                                                       f"{partner.chain.primary.describe()} as partner",
-                            footer="every message also goes to the partner · \"solo: ...\" keeps it with the lead"
+                            footer=f"every message also goes to the partner · \"solo: ...\" keeps it with the {role}"
                                    + ("   ·   continued" if continuing else "   ·   continue later: agent-hopper -c"))
     os.chdir(workdir)
     os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})
@@ -799,7 +874,7 @@ def cmd_pair_hook(args: argparse.Namespace) -> int:
         payload = json.loads(sys.stdin.read() or "{}")
         cfg = config_mod.load(args.config)
         opts = orchestrator.RunOptions(workdir=Path(args.cwd).resolve())
-        pair = pair_mod.Pair(cfg, {}, opts)
+        pair = pair_mod.Pair(cfg, {}, opts, role=args.role)
         out = (front_mod.on_prompt(pair, args.front, payload) if args.event == "prompt"
                else front_mod.on_stop(pair, payload))
     except Exception as exc:  # noqa: BLE001
@@ -818,7 +893,7 @@ def cmd_mcp_pair(args: argparse.Namespace) -> int:
         return 2
     opts = orchestrator.RunOptions(workdir=Path(args.cwd).resolve(), access=args.max_access)
     _exit_on_signals()
-    front_mod.Desk(cfg, opts, args.front, statusline=args.statusline).serve()
+    front_mod.Desk(cfg, opts, args.front, statusline=args.statusline, role=args.role).serve()
     return 0
 
 

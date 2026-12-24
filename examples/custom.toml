@@ -1,0 +1,44 @@
+# Your own team: roles you name, any of them a pair, handing work to each other.
+# Copy it into your project as agent-hopper.toml, or build one with: agent-hopper configure
+version = 1
+
+[providers.claude]
+[providers.codex]
+
+[handover]
+wrap_up_remaining = "5%"
+switch_remaining = "3%"
+windows = ["five_hour", "weekly"]
+
+# The role you talk to when you run agent-hopper. Any role, or "receptionist" to
+# have a cheap agent send each request to the role that fits.
+[team]
+front = "architect"
+
+# A pair: both think every request through, Opus does the work, Astra checks it.
+[roles.architect]
+does = "understands the problem, designs the solution, splits the work, reviews results"
+provider = "claude"
+model = "opus"
+effort = "high"
+partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+delegates_to = ["coder", "video"]   # it can hand subtasks to these roles
+
+# Another pair, the other way round: Astra writes the code, Opus checks it.
+[roles.coder]
+does = "writes and fixes code, with tests"
+provider = "codex"
+model = "gpt-6.3-astra"
+effort = "high"
+partner = { provider = "claude", model = "opus", effort = "high" }
+access = "workspace-write"
+delegates_to = ["video"]
+
+# One cheap agent for mechanical jobs; it may run commands.
+[roles.video]
+does = "ffmpeg and other video jobs: cut, resize, encode"
+provider = "claude"
+model = "haiku"
+effort = "low"
+fallbacks = [{ provider = "codex", model = "gpt-6-luna", effort = "low" }]
+access = "full"

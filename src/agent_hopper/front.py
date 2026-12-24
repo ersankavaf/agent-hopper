@@ -1,7 +1,7 @@
-"""A lead pair in the lead's own CLI.
+"""A pair in its chair's own CLI.
 
-With `partner` under [roles.lead] and no receptionist, plain `agent-hopper`
-opens the lead's own CLI (Claude Code for an Opus lead), so the user talks to
+When the role you talk to ([team] front, by default lead when there is no
+receptionist) has a `partner`, plain `agent-hopper` opens that role's own CLI (Claude Code for an Opus lead), so the user talks to
 the lead directly with that CLI's whole interface. The partner works in the
 background:
 
@@ -24,7 +24,8 @@ Claude is out, the partner's CLI opens instead, as the lead, resuming the
 session it used as the partner). If the partner is out, the tools say so and
 the lead carries on alone. A member that comes back is told what it missed.
 
-The hooks, the server and the chat share .agent-hopper/pair/ (pair.py).
+The hooks, the server and the chat share the role's pair folder (pair.pair_dir:
+.agent-hopper/pair/ for lead).
 """
 
 from __future__ import annotations
@@ -48,11 +49,29 @@ from .run import McpServer
 SERVER_NAME = "agent_hopper_pair"
 TOOLS = ("partner_proposal", "partner_discuss", "partner_check", "partner_start", "partner_note", "quota")
 SOLO_PREFIX = "solo:"
-HOOK_DIR = Path(".agent-hopper") / "pair" / "hooks"
-INBOX = Path(".agent-hopper") / "pair" / "inbox"
+HOOK_DIR = Path(".agent-hopper") / "pair" / "hooks"  # the lead's; see hook_dir() for any role
+INBOX = Path(".agent-hopper") / "pair" / "inbox"  # the lead's; see inbox_dir()
 WAIT_LIMIT = 3600.0
 
-LEAD_INSTRUCTIONS = """You are the lead engineer of this project, working as a pair with {partner}, a model from \
+
+def hook_dir(workdir: Path, role: str = "lead") -> Path:
+    from .pair import pair_dir
+    return pair_dir(workdir, role) / "hooks"
+
+
+def inbox_dir(workdir: Path, role: str = "lead") -> Path:
+    from .pair import pair_dir
+    return pair_dir(workdir, role) / "inbox"
+
+
+def title(cfg: Config, role: str) -> str:
+    """How the prompts name the pair's job: 'lead engineer of this project'."""
+    if role == "lead":
+        return "lead engineer of this project"
+    about = cfg.roles[role].about
+    return f"{role} of this project" + (f" ({about})" if about else "")
+
+LEAD_INSTRUCTIONS = """You are the {title}, working as a pair with {partner}, a model from \
 another company. agent-hopper runs you both. The user talks to you here; your partner works in the background, \
 and you talk to it through tools (they may appear as mcp__{server}__<name>).
 
@@ -125,7 +144,7 @@ but do not change the project's files: put anything you make for checking in a t
 {report}
 """
 
-PARTNER_SYSTEM = """You are one of the two lead engineers of the user's project, working as a pair. agent-hopper \
+PARTNER_SYSTEM = """You are one of the two agents of the {title}, working as a pair. agent-hopper \
 runs you both. You are {me}. Your partner {front} talks with the user in its own CLI and does the work; you think \
 the requests through on your own, discuss them with it, and check the results of its work. You do not talk to the \
 user directly. Be direct and specific; disagree when you have a reason. Write in the language of the user's \
@@ -153,18 +172,18 @@ def pick_front(pair: Pair, can_lead: Callable[[AgentSpec], bool] | None = None) 
     return available[0] if available else None
 
 
-def write_hooks(workdir: Path, config_path: Path, front: str) -> dict[str, str]:
+def write_hooks(workdir: Path, config_path: Path, front: str, role: str = "lead") -> dict[str, str]:
     """Small scripts the CLI runs on its hooks (Codex wants a path, not a
     command line). They call `agent-hopper pair-hook` with this interpreter."""
     import shlex
-    folder = workdir / HOOK_DIR
+    folder = hook_dir(workdir, role)
     folder.mkdir(parents=True, exist_ok=True)
     pythonpath = "" if proc.self_pythonpath() is None else \
         f"PYTHONPATH={shlex.quote(proc.PACKAGE_ROOT)}${{PYTHONPATH:+:$PYTHONPATH}} "
     hooks = {}
     for event, name in (("UserPromptSubmit", "prompt"), ("Stop", "stop")):
         argv = [*proc.self_command(), "--config", str(Path(config_path).resolve()), "pair-hook",
-                name, "--cwd", str(workdir.resolve()), "--front", front]
+                name, "--cwd", str(workdir.resolve()), "--front", front, "--role", role]
         path = folder / f"{name}.sh"
         path.write_text("#!/bin/sh\n"
                         f"{pythonpath}exec {' '.join(shlex.quote(a) for a in argv)}\n", encoding="utf-8")
@@ -174,13 +193,13 @@ def write_hooks(workdir: Path, config_path: Path, front: str) -> dict[str, str]:
 
 
 def server_spec(config_path: Path, workdir: Path, front: str, max_access: str | None = None,
-                statusline: bool = False) -> McpServer:
+                statusline: bool = False, role: str = "lead") -> McpServer:
     command, *prefix = proc.self_command()
     pythonpath = proc.self_pythonpath()
     return McpServer(
         name=SERVER_NAME, command=command,
         args=(*prefix, "--config", str(Path(config_path).resolve()), "mcp-pair",
-              "--cwd", str(Path(workdir).resolve()), "--front", front,
+              "--cwd", str(Path(workdir).resolve()), "--front", front, "--role", role,
               *(("--max-access", max_access) if max_access else ()), *(("--statusline",) if statusline else ())),
         env=(("PYTHONPATH", pythonpath),) if pythonpath else (),
         tools=TOOLS + (("statusline",) if statusline else ()),
@@ -190,9 +209,12 @@ def server_spec(config_path: Path, workdir: Path, front: str, max_access: str | 
 
 def instructions(pair: Pair, front: Member, *, hooks: bool, catch_up: str = "") -> str:
     partner = pair.other(front)
-    text = LEAD_INSTRUCTIONS.format(partner=partner.name, server=SERVER_NAME,
+    text = LEAD_INSTRUCTIONS.format(title=title(pair.cfg, pair.role), partner=partner.name, server=SERVER_NAME,
                                     start_rule=START_HOOK if hooks else START_TOOL,
                                     note_rule="" if hooks else NOTE_RULE)
+    from . import delegate as delegate_mod
+    if delegate_mod.delegate_roles(pair.cfg, pair.role):  # the role also hands subtasks on
+        text += "\n\n" + delegate_mod.delegator_instructions(pair.cfg, pair.role)
     if catch_up:
         text += ("\n\n# What happened while you were away\n\nYou were out of quota for a while, and the user "
                  "worked with your partner. Check the current files before you rely on this.\n\n" + catch_up)
@@ -218,7 +240,7 @@ def on_prompt(pair: Pair, front_key: str, payload: dict[str, Any]) -> dict[str, 
         return _context(SOLO_CONTEXT)
     if not prompt:
         return {}
-    inbox = pair.opts.workdir / INBOX
+    inbox = inbox_dir(pair.opts.workdir, pair.role)
     inbox.mkdir(parents=True, exist_ok=True)
     tmp = inbox / f".{n}.tmp"
     tmp.write_text(json.dumps({"n": n, "prompt": prompt}, ensure_ascii=False), encoding="utf-8")
@@ -245,11 +267,12 @@ def _context(text: str) -> dict[str, Any]:
 class Desk:
     """The pair's MCP server: the partner's side of the conversation."""
 
-    def __init__(self, cfg: Config, opts: orchestrator.RunOptions, front_key: str, statusline: bool = False) -> None:
+    def __init__(self, cfg: Config, opts: orchestrator.RunOptions, front_key: str, statusline: bool = False,
+                 role: str = "lead") -> None:
         self.cfg, self.opts, self.statusline = cfg, opts, statusline
         self.providers = orchestrator.load_providers(cfg, lambda w: None)
         self.step = ""  # the partner's latest step, sent as progress while the lead waits
-        self.pair = Pair(cfg, self.providers, opts, on_event=self._event)
+        self.pair = Pair(cfg, self.providers, opts, on_event=self._event, role=role)
         self.front_key = front_key
         self.lock = threading.Lock()  # the partner has one session: one step at a time
         self.proposals: dict[int, dict[str, Any]] = {}
@@ -290,7 +313,8 @@ class Desk:
             self.job = status_mod.JobBoard(self.opts.workdir).start("partner", f"{what}: {task or prompt}"[:200])
             self.step = what
             ok = self.pair.ask(partner, context + prompt, fresh_prompt=fresh + prompt, access=access,
-                               system=PARTNER_SYSTEM.format(me=partner.name, front=self.front.name))
+                               system=PARTNER_SYSTEM.format(title=title(self.cfg, self.pair.role),
+                                                            me=partner.name, front=self.front.name))
             self.job.finish("done" if ok else ("quota" if partner.out == "out of quota" else "failed"))
             self.job = None
             if ok:
@@ -314,7 +338,7 @@ class Desk:
 
     def drain_inbox(self) -> None:
         """Start the partner on every message the prompt hook left."""
-        inbox = self.opts.workdir / INBOX
+        inbox = inbox_dir(self.opts.workdir, self.pair.role)
         with self.inbox_lock:
             for path in sorted(inbox.glob("*.json")) if inbox.is_dir() else []:
                 try:

@@ -1,7 +1,8 @@
 """`agent-hopper configure` (or `init`): build a setup file by asking questions.
 
-Two setups: a lead pair (two strong models that think every request through
-together, the recommended one) or a team (receptionist, lead, mid, simple).
+Three setups: a lead pair (two strong models that think every request through
+together, the recommended one), a team (receptionist, lead, mid, simple), or
+your own team (any roles; any of them a pair, handing work to the others).
 
 Everything provider-specific (model lists, recommended models per role) comes
 from the provider plugins, so the wizard works for any provider installed.
@@ -158,6 +159,13 @@ SETUPS = (
     ("pair", "Lead pair (recommended): you talk to one lead made of two strong models. Both think "
              "every request through, check each other, and one does the work."),
     ("team", "Team: a cheap receptionist routes each request to a lead, mid or simple agent."),
+    ("custom", "Your own team: roles you name, any of them a pair, handing work to each other."),
+)
+
+STRENGTHS = (  # how strong a custom role's agent should be: picks the suggested model
+    ("strong", "design, hard problems, reviews (like lead)", "lead"),
+    ("medium", "everyday coding (like mid)", "mid"),
+    ("light", "mechanical jobs: scripts, commands, small fixes (like simple)", "simple"),
 )
 
 ACCESS_HELP = {
@@ -312,11 +320,15 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
     providers = dict(sorted(providers.items(), key=lambda kv: not kv[1].supports_lead_cli))
     say("Subscriptions found on this machine: " + ", ".join(f"{p.display_name} ({n})" for n, p in providers.items()))
     old_lead = current.roles.get("lead") if current else None
+    custom_now = bool(current and (current.front or any(n not in ROLES for n in current.roles)
+                                     or any(r.partner for n, r in current.roles.items() if n != "lead")))
     setup = choose(ask, say, "\nWhich setup?", list(SETUPS),
-                   "team" if current and "receptionist" in current.roles else "pair")
+                   "custom" if custom_now else "team" if current and "receptionist" in current.roles else "pair")
     if setup == "team":
         say("")
         return interactive(providers, ask, say, quota)
+    if setup == "custom":
+        return custom(providers, ask, say, current, quota)
     if len(providers) < 2:
         say("\nOnly one subscription is installed: both members of the pair will use it. "
             "Install a second CLI (such as Codex) for two different models.")
@@ -355,3 +367,116 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
                   roles={"lead": RoleConfig("lead", chair, lead_fallbacks, None, int(rounds), access, partner,
                                             partner_fallbacks)},
                   handover=handover)
+
+
+# ------------------------------------------------------------- your own team
+
+def _ask_name(ask: Ask, say: Say, taken: list[str], default: str) -> str:
+    from .config import ROLE_NAME
+    while True:
+        name = ask("\nRole name (lowercase, such as architect, coder, video)", default).strip().lower()
+        if not ROLE_NAME.match(name):
+            say("  lowercase letters, digits, - and _ please, starting with a letter")
+        elif name in taken:
+            say(f"  there is a {name} role already")
+        elif name == RECEPTIONIST:
+            say("  the receptionist comes at the end, when you choose who you talk to")
+        else:
+            return name
+
+
+def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: str,
+              old: RoleConfig | None) -> RoleConfig:
+    does = ""
+    while not does:
+        does = ask(f"What does {name} do? (one sentence; the team picks roles by it)",
+                   (old.about if old else ROLES.get(name, ""))).strip()
+    tier_default = {"lead": "strong", "mid": "medium", "simple": "light"}.get(name, "strong")
+    strength = choose(ask, say, f"\nHow strong should {name}'s agent be?", [(v, d) for v, d, _ in STRENGTHS],
+                      tier_default)
+    tier = next(t for v, _, t in STRENGTHS if v == strength)
+    primary = _pick_agent(ask, say, providers, name, old.primary if old else None, quota=quota, lead=True, tier=tier)
+    paired = yes(ask(f"\nShould {name} work as a pair, with a partner from another subscription that thinks "
+                     f"along and checks the result? (y/n)", "y" if old and old.partner else "n"))
+    partner, partner_fallbacks = None, []
+    if paired:
+        others = {n: p for n, p in providers.items() if n != primary.provider} or providers
+        partner = _pick_agent(ask, say, {**others, **providers}, f"{name}'s partner",
+                              old.partner if old and old.partner else
+                              AgentSpec(_partner_default(others, providers, quota)), quota=quota, tier=tier)
+    fallbacks = pick_fallbacks(ask, say, providers, quota, name,
+                               alone=("the partner carries on alone" if paired else
+                                      "the work waits until its quota is back"),
+                               current=old.fallbacks if old else None, tier=tier,
+                               avoid=(primary.provider, *([partner.provider] if partner else [])))
+    if paired:
+        partner_fallbacks = pick_fallbacks(ask, say, providers, quota, f"{name}'s partner",
+                                           alone=f"{name} carries on alone, without a second opinion",
+                                           current=old.partner_fallbacks if old else None, tier=tier,
+                                           avoid=(partner.provider, primary.provider))
+    access = choose(ask, say, f"\nWhat may {name} do in your project?",
+                    [(a, ACCESS_HELP[a]) for a in ACCESS_LEVELS],
+                    (old.access if old and old.access else "workspace-write"))
+    return RoleConfig(name, primary, fallbacks, None, old.critic_rounds if old else 2, access, partner,
+                      partner_fallbacks, does=does)
+
+
+def custom(providers: dict[str, Provider], ask: Ask, say: Say, current: Config | None = None,
+           quota: dict[str, QuotaReport | None] | None = None) -> Config:
+    """Your own team: roles one by one, who hands work to whom, who you talk to."""
+    old_roles = {n: r for n, r in (current.roles.items() if current else []) if n != RECEPTIONIST}
+    say("\nAdd your roles one by one. A role is one job in the team, done by one agent or a pair.")
+    if old_roles:
+        say("Roles in your file now: " + ", ".join(old_roles) + " (type a name to keep its settings as defaults)")
+    roles: dict[str, RoleConfig] = {}
+    defaults = list(old_roles) or ["lead"]  # only the first new role gets a suggested name
+    while True:
+        default = next((n for n in defaults if n not in roles), "") if old_roles or not roles else ""
+        name = _ask_name(ask, say, list(roles), default)
+        roles[name] = _ask_role(ask, say, providers, quota, name, old_roles.get(name))
+        if not yes(ask("\nAdd another role? (y/n)", "y" if any(n not in roles for n in defaults) else "n")):
+            break
+
+    if len(roles) > 1:
+        say("\nWho may hand work to whom? A role that delegates gets a tool to give subtasks to the roles you "
+            "list. Circles (a gives to b, b gives back to a) are not allowed.")
+        for name, rc in roles.items():
+            others = [n for n in roles if n != name]
+            old = old_roles.get(name)
+            default = ",".join(r for r in (old.delegates_to or []) if r in others) if old and old.delegates_to \
+                else (",".join(others) if name == next(iter(roles)) else "")
+            while True:
+                answer = ask(f"  {name} may hand work to (comma separated: {', '.join(others)}; empty: nobody)",
+                             default).strip()
+                picked = [r.strip() for r in answer.split(",") if r.strip()]
+                wrong = [r for r in picked if r not in others]
+                if not wrong:
+                    break
+                say(f"  not a role here: {', '.join(wrong)}")
+            # Nobody is the default for every role but lead, so it is written only for lead.
+            rc.delegates_to = picked if picked or name == "lead" else None
+        from .config import _delegation_cycle
+        while cycle := _delegation_cycle(Config(roles=roles)):
+            giver, back = cycle[-2], cycle[-1]
+            say(f"  that makes a circle ({' -> '.join(cycle)}), so {giver} no longer hands work to {back}")
+            left = [r for r in roles[giver].delegates_to or [] if r != back]
+            roles[giver].delegates_to = left if left or giver == "lead" else None
+
+    front_options = [(n, roles[n].about + ("  (a pair)" if roles[n].partner else "")) for n in roles]
+    front_options.append((RECEPTIONIST, "a cheap agent that sends each request to the role that fits"))
+    old_front = current.front_role() if current else None
+    front = choose(ask, say, "\nWho do you talk to when you run agent-hopper?", front_options,
+                   old_front if old_front in dict(front_options) else next(iter(roles)))
+    if front == RECEPTIONIST:
+        old_rec = current.roles.get(RECEPTIONIST) if current else None
+        rec_agent = _pick_agent(ask, say, providers, "The receptionist", old_rec.primary if old_rec else None,
+                                quota=quota, lead=True, tier="receptionist")
+        roles = {RECEPTIONIST: RoleConfig(RECEPTIONIST, rec_agent), **roles}
+
+    handover = current.handover if current else HandoverRules()
+    used = dict.fromkeys(spec.provider for r in roles.values()
+                         for spec in [r.primary, *r.fallbacks, *([r.partner] if r.partner else []),
+                                      *r.partner_fallbacks])
+    return Config(providers={n: (current.providers.get(n) if current and n in current.providers else None)
+                             or ProviderSettings() for n in used},
+                  roles=roles, handover=handover, front=front)

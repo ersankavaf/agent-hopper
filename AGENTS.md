@@ -13,7 +13,13 @@ CLI, with the user's own sign-in, and reads what it streams back. Two setups sha
 - **Team** (`router.py`, `reception.py`, `delegate.py`): a receptionist routes work to lead, mid
   and simple roles, optionally with a critic (`review.py`).
 
-Both sit on the same base: providers, headless runs, quota and handover.
+- **Your own team**: any roles, named by the user (`does`, `delegates_to`, `[team] front`); any of
+  them can be a pair. The two setups above are special cases of it.
+
+Both sit on the same base: providers, headless runs, quota and handover. Never assume fixed role
+names: read them from the config (`Config.work_roles`, `delegates`, `front_role`, `default_role`,
+`RoleConfig.about`). Only `receptionist` (routes, never works) and `lead` (delegates to `mid` and
+`simple` by default) have a meaning of their own.
 
 ## Commands
 
@@ -53,7 +59,7 @@ src/agent_hopper/
   status.py, live.py, display.py   status line, live views, everything printed to a terminal
 tests/              unittest; one test_*.py per module; fixtures/ holds recorded CLI output
 docs/DESIGN.md      design and research notes (Turkish); docs/PLUGINS.md: writing a provider
-examples/           pair.toml and team.toml
+examples/           pair.toml, team.toml and custom.toml
 packaging/          build.py: the prebuilt executable; install.sh (repo root) installs it
 ```
 
