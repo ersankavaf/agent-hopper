@@ -286,7 +286,8 @@ def build(cfg: Config, workdir: Path, *, live: dict[str, list[dict[str, Any]]] |
     warn_at = 1 - cfg.handover.wrap_up_remaining
     used_providers = list(dict.fromkeys(s.provider for r in cfg.roles.values()
                                         for s in [r.primary, *r.fallbacks, *([r.critic] if r.critic else []),
-                                                  *([r.partner] if r.partner else [])]))
+                                                  *([r.partner] if r.partner else []),
+                                                  *r.partner_fallbacks]))
     quota = [Seg("📊", None)]
     for name in used_providers:
         entry = cached.get(name) or {}

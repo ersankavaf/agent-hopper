@@ -25,6 +25,10 @@ provider = "claude"          # the chair: writes the joint answer and implements
 model = "opus"
 effort = "high"
 partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+# Who stands in when one of them runs out of quota, in order. Without these, the one that
+# still has quota carries on alone.
+# fallbacks = [{ provider = "antigravity", model = "gemini-helium-high" }]           # for the lead
+# partner_fallbacks = [{ provider = "antigravity", model = "gemini-helium-high" }]   # for the partner
 critic_rounds = 2            # how many times the partner may send the work back
 # access = "full"            # let the implementation run commands (tests, scripts); without it
                              # Claude edits files but runs no shell (Codex runs it sandboxed)

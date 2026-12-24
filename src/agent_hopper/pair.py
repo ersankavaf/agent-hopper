@@ -31,7 +31,7 @@ A message that needs no decision (small talk, a plain question) skips steps 2
 and 3: the chair's answer is shown.
 
 Quota: member A is [lead.primary, *lead.fallbacks] (the first with quota),
-member B is the partner. A member whose agents are all out of quota sits the
+member B is [lead.partner, *lead.partner_fallbacks]. A member whose agents are all out of quota sits the
 turn out, and the other one works alone (no review). When it is back, it gets
 what happened while it was away, so the two stay in step.
 
@@ -471,7 +471,7 @@ class Pair:
         self.step_timeout = step_timeout
         self.store = PairStore(opts.workdir)
         self.a = Member("a", RoleConfig("lead", lead.primary, list(lead.fallbacks)))
-        self.b = Member("b", RoleConfig("lead-partner", lead.partner, []))
+        self.b = Member("b", RoleConfig("lead-partner", lead.partner, list(lead.partner_fallbacks)))
         self.last: dict[str, Any] = {}  # the last turn's full discussion, for /details
         self._last_text: dict[str, str] = {}
         self._turn_log: Path | None = None

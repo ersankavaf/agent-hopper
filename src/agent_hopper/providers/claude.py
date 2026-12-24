@@ -42,6 +42,12 @@ MODELS = [
     ModelInfo("opus", "Opus (latest)", "alias for the latest Opus model", EFFORTS),
     ModelInfo("sonnet", "Sonnet (latest)", "alias for the latest Sonnet model", EFFORTS),
     ModelInfo("haiku", "Haiku (latest)", "alias for the latest Haiku model; fast and cheap", EFFORTS),
+    # Full names pin one model; an alias follows whatever the installed Claude Code maps it to,
+    # which can lag behind a new release. Update this list when Anthropic releases models.
+    ModelInfo("claude-fable-5-2", "Claude Fable 5.2", "Fable 5.2 by its full name: the most capable", EFFORTS),
+    ModelInfo("claude-opus-5-6", "Claude Opus 5.6", "Opus 5.6 by its full name", EFFORTS),
+    ModelInfo("claude-sonnet-5-6", "Claude Sonnet 5.6", "Sonnet 5.6 by its full name", EFFORTS),
+    ModelInfo("claude-haiku-5-5", "Claude Haiku 5.5", "Haiku 5.5 by its full name", EFFORTS),
 ]
 _RECOMMENDED = {
     "receptionist": Recommendation("haiku", "low"),

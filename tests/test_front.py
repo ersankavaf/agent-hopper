@@ -160,6 +160,26 @@ class FrontTests(unittest.TestCase):
         self.assertIs(member, pair.b)  # the chair is out: the partner leads
         self.assertEqual(spec.provider, "b")
 
+    def test_pick_front_prefers_a_cli_that_can_lead(self):
+        cfg = config.parse(tomllib.loads(CFG.replace('access = "full"', 'access = "full"\n'
+                                                     'fallbacks = [{ provider = "c" }]') + "[providers.c]\n"),
+                           path=self.workdir / "agent-hopper.toml")
+        a = FakeProvider("a", [], quotas=[report(blocked=True, provider="a")])
+        pair = Pair(cfg, {"a": a, "b": FakeProvider("b", []), "c": FakeProvider("c", [])}, self.opts)
+        self.assertEqual(front.pick_front(pair)[1].provider, "c")  # the chair's fallback, in chain order
+        member, spec = front.pick_front(pair, can_lead=lambda s: s.provider != "c")
+        self.assertIs(member, pair.b)  # c cannot be the lead's CLI, so the partner's own CLI wins
+        self.assertEqual(spec.provider, "b")
+
+    def test_the_partner_has_its_own_fallbacks(self):
+        cfg = config.parse(tomllib.loads(CFG.replace('access = "full"', 'access = "full"\n'
+                                                     'partner_fallbacks = [{ provider = "c" }]')
+                                          + "[providers.c]\n"), path=self.workdir / "agent-hopper.toml")
+        b = FakeProvider("b", [], quotas=[report(blocked=True, provider="b")])
+        pair = Pair(cfg, {"a": FakeProvider("a", []), "b": b, "c": FakeProvider("c", [])}, self.opts)
+        self.assertEqual([s.provider for s in pair.b.chain.fallbacks], ["c"])
+        self.assertTrue(pair.available(pair.b))  # b is out, but its fallback has quota
+
     def test_instructions(self):
         pair = Pair(self.cfg, {}, self.opts)
         text = front.instructions(pair, pair.a, hooks=True, catch_up="## Turn 3 ...")

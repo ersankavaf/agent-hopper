@@ -33,6 +33,7 @@ import json
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -139,14 +140,17 @@ def unavailable(m: Member) -> str:
 # --------------------------------------------------------------------- launch
 
 
-def pick_front(pair: Pair) -> tuple[Member, AgentSpec] | None:
+def pick_front(pair: Pair, can_lead: Callable[[AgentSpec], bool] | None = None) -> tuple[Member, AgentSpec] | None:
     """The member that becomes the lead's CLI: the chair, unless every agent
-    of its chain is out of quota; then the partner. None: nobody has quota."""
-    for m in (pair.a, pair.b):
-        for spec in [m.chain.primary, *m.chain.fallbacks]:
-            if pair.spec_available(spec):
-                return m, spec
-    return None
+    of its chain is out of quota; then the partner. With `can_lead`, an agent
+    whose CLI can be the lead's is preferred over one that cannot (a fallback
+    on Antigravity, say), so the partner's own CLI beats a plain chat.
+    None: nobody has quota."""
+    available = [(m, spec) for m in (pair.a, pair.b) for spec in [m.chain.primary, *m.chain.fallbacks]
+                 if pair.spec_available(spec)]
+    if can_lead:
+        available.sort(key=lambda ms: not can_lead(ms[1]))  # stable: chain order stays within each group
+    return available[0] if available else None
 
 
 def write_hooks(workdir: Path, config_path: Path, front: str) -> dict[str, str]:

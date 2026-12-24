@@ -9,6 +9,13 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+- A lead pair's partner can have fallbacks too: `partner_fallbacks` in `[roles.lead]`.
+- `agent-hopper configure` shows each subscription's quota, or why it cannot be used, next to
+  it; asks who stands in for the lead and the partner (other subscriptions first); lets each
+  team role's fallbacks be chosen; and lists Claude models by their full names too.
+- When the chair can only fall back to a CLI that cannot be the lead's own (such as Antigravity),
+  `agent-hopper` opens the partner's CLI instead of the plain chat.
+
 ## 0.1.0
 
 First public release.

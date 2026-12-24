@@ -109,6 +109,7 @@ class RoleConfig:
     critic_rounds: int = 2
     access: str | None = None  # None: the run's --access (see effective_access)
     partner: AgentSpec | None = None  # lead only: a second agent the lead thinks with (pair.py)
+    partner_fallbacks: list[AgentSpec] = field(default_factory=list)  # who stands in for the partner
 
 
 @dataclass
@@ -146,6 +147,8 @@ class Config:
                 yield role.name, "critic", role.critic
             if role.partner:
                 yield role.name, "partner", role.partner
+            for fb in role.partner_fallbacks:
+                yield role.name, "partner_fallback", fb
 
 
 # --------------------------------------------------------------------- parsing
@@ -211,7 +214,8 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
             raise ConfigError(f"{where}: unknown role (known: {', '.join(ROLES)})")
         if not isinstance(raw, dict):
             raise ConfigError(f"{where}: expected a table")
-        allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds", "access", "partner"}
+        allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds", "access", "partner",
+                   "partner_fallbacks"}
         extra = set(raw) - allowed
         if extra:
             raise ConfigError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
@@ -235,7 +239,13 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
         partner = _agent(raw["partner"], f"{where}.partner") if "partner" in raw else None
         if partner and name != "lead":
             raise ConfigError(f"{where}.partner: only the lead role can work as a pair")
-        roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access, partner)
+        partner_fb_raw = raw.get("partner_fallbacks", [])
+        if not isinstance(partner_fb_raw, list):
+            raise ConfigError(f"{where}.partner_fallbacks: expected a list")
+        if partner_fb_raw and not partner:
+            raise ConfigError(f"{where}.partner_fallbacks: there is no partner to stand in for")
+        partner_fallbacks = [_agent(fb, f"{where}.partner_fallbacks[{i}]") for i, fb in enumerate(partner_fb_raw)]
+        roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access, partner, partner_fallbacks)
     roles = {n: roles[n] for n in ROLES if n in roles}  # canonical order
 
     raw_h = data.get("handover") or {}
@@ -348,6 +358,9 @@ def validate(config: Config, providers: dict[str, Any] | None = None) -> list[Is
         for i, fb in enumerate(role.fallbacks):
             if fb.provider == role.primary.provider:
                 warn(f"{where}.fallbacks[{i}]", "same provider as the primary, so it shares the same quota")
+        for i, fb in enumerate(role.partner_fallbacks):
+            if role.partner and fb.provider == role.partner.provider:
+                warn(f"{where}.partner_fallbacks[{i}]", "same provider as the partner, so it shares the same quota")
         if role.critic and role.critic.provider == role.primary.provider:
             warn(f"{where}.critic", "same provider as the actor; a different provider catches different mistakes")
 
@@ -415,6 +428,8 @@ def render(config: Config) -> str:
             out.append("fallbacks = [" + ", ".join(fb.to_toml_inline() for fb in role.fallbacks) + "]")
         if role.partner:
             out.append(f"partner = {role.partner.to_toml_inline()}")
+        if role.partner_fallbacks:
+            out.append("partner_fallbacks = [" + ", ".join(fb.to_toml_inline() for fb in role.partner_fallbacks) + "]")
         if role.critic:
             out.append(f"critic = {role.critic.to_toml_inline()}")
         if role.critic or role.partner:

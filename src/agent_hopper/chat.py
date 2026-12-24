@@ -282,9 +282,13 @@ class Chat:
                 self._say(display.pad(display.role_tag(name, self.out), 17) + display.agent_text(role.primary, self.out)
                           + "  " + display.access_tag(access, self.out))
                 for fb in role.fallbacks:
-                    self._say(gray("   ↳ fallback  ") + display.agent_text(fb, self.out))
+                    self._say(gray("   ↳ fallback  ") + display.agent_text(fb, self.out)
+                              + (gray("  (for the lead)") if role.partner else ""))
                 if role.partner:
                     self._say(gray("   ⇄ partner   ") + display.agent_text(role.partner, self.out))
+                    for fb in role.partner_fallbacks:
+                        self._say(gray("   ↳ fallback  ") + display.agent_text(fb, self.out)
+                                  + gray("  (for the partner)"))
                 elif role.critic:
                     self._say(gray(f"   {display.icon('critic', self.out)} critic   ")
                               + display.agent_text(role.critic, self.out))

@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -185,6 +186,27 @@ def _print_issues(issues: list[config_mod.Issue]) -> None:
               + display.style(str(issue), display.RED if is_error else display.YELLOW, stream=out))
 
 
+def _read_quota_for_setup(providers: dict) -> dict[str, QuotaReport | None]:
+    """Each installed provider's quota, read for free and in parallel, so the
+    setup can show which subscriptions are signed in and have quota left."""
+    if not providers:
+        return {}
+    print(display.style("Checking your subscriptions' quota...", display.GRAY, stream=sys.stdout), flush=True)
+    pool = ThreadPoolExecutor(max_workers=len(providers))
+    futures = {name: pool.submit(_safe_quota, p, False) for name, p in providers.items()}
+    reports: dict[str, QuotaReport | None] = {}
+    deadline = time.monotonic() + 30
+    for name, future in futures.items():
+        try:
+            reports[name] = future.result(timeout=max(0.1, deadline - time.monotonic()))
+        except Exception:  # a slow or broken provider must not stop the setup
+            reports[name] = None
+    pool.shutdown(wait=False, cancel_futures=True)  # do not wait for one that hangs
+    from . import status
+    status.save_quota([r for r in reports.values() if r], status.QUOTA_CACHE)
+    return reports
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     target = Path(args.path) if args.path else (config_mod.USER_CONFIG if args.user else Path(config_mod.FILE_NAME))
     if target.exists() and args.defaults and not args.force:
@@ -198,6 +220,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         except config_mod.ConfigError as exc:
             display.notice(f"{target} exists but cannot be read ({exc}); starting from scratch")
     providers = _installed_providers()
+    quota = None if args.defaults else _read_quota_for_setup(providers)
 
     def ask(prompt: str, default: str) -> str:
         answer = input(f"{prompt} [{default}]: " if default else f"{prompt}: ")
@@ -207,7 +230,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         if args.defaults:
             cfg = wizard.default_config(providers, lead=args.lead)
         else:
-            cfg = wizard.guided(providers, ask, print, current)
+            cfg = wizard.guided(providers, ask, print, current, quota)
         cfg.path = target
         issues = config_mod.validate(cfg, providers)
         if not args.defaults:
@@ -256,10 +279,12 @@ def _summary(cfg: config_mod.Config) -> None:
         say()
         say(display.pad(display.role_tag(role.name, out), 17) + display.agent_text(role.primary, out))
         for fb in role.fallbacks:
-            say(gray("   ↳ fallback  ") + display.agent_text(fb, out))
+            say(gray("   ↳ fallback  ") + display.agent_text(fb, out) + (gray("  (for the lead)") if role.partner else ""))
         if role.partner:
             say(gray("   ⇄ partner   ") + display.agent_text(role.partner, out)
                 + gray("  (thinks every request through with the lead, checks the result of its work)"))
+            for fb in role.partner_fallbacks:
+                say(gray("   ↳ fallback  ") + display.agent_text(fb, out) + gray("  (for the partner)"))
         elif role.critic:
             say(gray(f"   {display.icon('critic', out)} critic   ") + display.agent_text(role.critic, out)
                 + gray(f"  (max {role.critic_rounds} rounds)"))
@@ -707,7 +732,11 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config) -> int:
     if not continuing:  # a new conversation: new sessions for both
         pair.reset()
         shutil.rmtree(workdir / front_mod.INBOX, ignore_errors=True)
-    picked = front_mod.pick_front(pair)
+    def can_lead(spec: config_mod.AgentSpec) -> bool:
+        provider = providers.get(spec.provider)
+        return bool(provider and provider.supports_lead_cli and provider.is_installed())
+
+    picked = front_mod.pick_front(pair, can_lead)
     if picked is None:
         display.error("both members of the pair are out of quota (agent-hopper quota shows when they reset)")
         return EXIT_QUOTA

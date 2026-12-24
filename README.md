@@ -86,7 +86,13 @@ provider = "claude"          # the chair: writes the joint answer and does the w
 model = "opus"
 effort = "high"
 partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+# optional: who stands in when one of them runs out of quota, in order
+# fallbacks = [{ provider = "antigravity", model = "gemini-helium-high" }]           # for the lead
+# partner_fallbacks = [{ provider = "antigravity", model = "gemini-helium-high" }]   # for the partner
 ```
+
+Without fallbacks, the member that still has quota carries on alone. `agent-hopper configure`
+asks about both, and shows each subscription's quota while you choose.
 
 ### In the lead's own CLI (`agent-hopper`)
 
@@ -109,7 +115,8 @@ Code's full interface, and the partner works in the background:
   messages it was not part of (such as `solo:` ones).
 - **`agent-hopper -c`** opens the same conversation; both members continue their own sessions.
 - **Quota:**
-  - If the partner runs out, the tools say so and Opus carries on alone.
+  - If the partner runs out, the tools say so and Opus carries on alone, unless the partner has
+    fallbacks (`partner_fallbacks`): then the first one with quota stands in for it.
   - If Opus runs out, Claude Code stops. `agent-hopper -c` then opens the **partner's CLI**
     (Codex) as the lead, in the session it used as the partner, so it knows the whole discussion.
   - When Opus's quota is back, `agent-hopper -c` opens Opus again, with a summary of what happened

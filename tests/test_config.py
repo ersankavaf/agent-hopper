@@ -14,7 +14,7 @@ from agent_hopper import cli, config, wizard
 from agent_hopper.config import AgentSpec, ConfigError, parse, render, validate
 from agent_hopper.providers.base import ModelInfo, Provider, Recommendation
 from agent_hopper.providers.codex import _recommend, parse_models
-from agent_hopper.quota import QuotaReport
+from agent_hopper.quota import QuotaReport, QuotaWindow
 
 EFFORTS = ("low", "medium", "high")
 
@@ -104,11 +104,24 @@ class ParseTests(unittest.TestCase):
             "receptionist critic": '[roles.receptionist]\nprovider = "alpha"\ncritic = { provider = "beta" }',
             "bad rounds": '[roles.lead]\nprovider = "alpha"\ncritic_rounds = 0',
             "future version": "version = 2",
+            "partner fallback without a partner": '[roles.lead]\nprovider = "alpha"\n'
+                                                   'partner_fallbacks = [{ provider = "beta" }]',
             "unknown top key": "colour = 1",
         }
         for label, text in cases.items():
             with self.subTest(label), self.assertRaises(ConfigError):
                 load_text(text)
+
+    def test_partner_fallbacks_round_trip_and_warn_on_a_shared_quota(self):
+        text = ('[providers.alpha]\n[providers.beta]\n[roles.lead]\nprovider = "alpha"\n'
+                'partner = { provider = "beta", model = "big" }\n'
+                'partner_fallbacks = [{ provider = "alpha", model = "small" }, { provider = "beta" }]')
+        cfg = load_text(text)
+        self.assertEqual(cfg.roles["lead"].partner_fallbacks,
+                         [AgentSpec("alpha", "small", None), AgentSpec("beta", None, None)])
+        self.assertEqual(parse(tomllib.loads(render(cfg))).roles["lead"], cfg.roles["lead"])
+        where = {i.where for i in validate(cfg, PROVIDERS)}
+        self.assertIn("roles.lead.partner_fallbacks[1]", where)  # same provider as the partner
 
     def test_a_newer_config_version_says_to_update(self):
         with self.assertRaisesRegex(ConfigError, "newer agent-hopper.*uv tool upgrade agent-hopper"):
@@ -198,7 +211,7 @@ class GuidedSetupTests(unittest.TestCase):
         return cfg, said
 
     def test_enter_everywhere_gives_a_pair_of_the_two_subscriptions(self):
-        cfg, _ = self.run_guided([""] * 9)
+        cfg, _ = self.run_guided([""] * 11)
         lead = cfg.roles["lead"]
         self.assertEqual(list(cfg.roles), ["lead"])
         self.assertEqual(lead.primary, AgentSpec("alpha", "big", "high"))
@@ -213,6 +226,7 @@ class GuidedSetupTests(unittest.TestCase):
             "1",                 # pair
             "2", "my-model", "",  # lead: beta, its own model name, effort default
             "alpha", "9", "1", "low",  # partner: alpha, 9 is out of range so asked again, big, low
+            "", "",              # no fallbacks
             "3",                 # full access
             "x", "5",            # rounds: asked again
         ])
@@ -228,11 +242,46 @@ class GuidedSetupTests(unittest.TestCase):
             roles={"lead": config.RoleConfig("lead", AgentSpec("beta", "small", "low"), critic_rounds=3,
                                              access="full", partner=AgentSpec("alpha", "small", "medium"))},
             handover=config.HandoverRules(wrap_up_remaining=0.2, switch_remaining=0.1)))))
-        cfg, _ = self.run_guided([""] * 9, current)
+        cfg, _ = self.run_guided([""] * 11, current)
         lead = cfg.roles["lead"]
         self.assertEqual(lead.primary, AgentSpec("beta", "small", "low"))
         self.assertEqual(lead.partner, AgentSpec("alpha", "small", "medium"))
         self.assertEqual((lead.access, lead.critic_rounds, cfg.handover.wrap_up_remaining), ("full", 3, 0.2))
+
+    def test_fallbacks_for_both_members_list_other_subscriptions_first(self):
+        cfg, said = self.run_guided([
+            "", "", "", "",           # pair; lead alpha big high
+            "", "", "",               # partner beta big high
+            "choose", "", "", "", "n",  # lead fallback: beta comes first (alpha is the lead), big, high, no more
+            "none",                   # partner: no fallback
+            "", "",                   # access, rounds
+        ])
+        lead = cfg.roles["lead"]
+        self.assertEqual(lead.fallbacks, [AgentSpec("beta", "big", "high")])
+        self.assertEqual(lead.partner_fallbacks, [])
+        self.assertIn("\nWhen the partner runs out of quota, who takes over?", said)
+
+    def test_an_existing_file_keeps_its_fallbacks(self):
+        current = config.Config(
+            providers={"alpha": config.ProviderSettings(), "beta": config.ProviderSettings()},
+            roles={"lead": config.RoleConfig("lead", AgentSpec("alpha", "big", "high"),
+                                             [AgentSpec("beta", "small", "low")], partner=AgentSpec("beta", "big"),
+                                             partner_fallbacks=[AgentSpec("alpha", "small", "low")])})
+        cfg, said = self.run_guided([""] * 11, current)
+        self.assertEqual(cfg.roles["lead"].fallbacks, [AgentSpec("beta", "small", "low")])
+        self.assertEqual(cfg.roles["lead"].partner_fallbacks, [AgentSpec("alpha", "small", "low")])
+        self.assertTrue(any(line.startswith("  *1. keep  - as now: ") for line in said))
+
+    def test_quota_is_shown_and_an_unusable_subscription_is_not_the_default(self):
+        quota = {"alpha": QuotaReport("alpha", blocked=True, note="no plan"),
+                 "beta": QuotaReport("beta", windows=[QuotaWindow("five_hour", "5h", 0.25)])}
+        feed = iter([""] * 11)
+        said = []
+        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append, None, quota)
+        self.assertEqual(cfg.roles["lead"].primary.provider, "beta")  # alpha has no plan
+        self.assertTrue(any(line.startswith("   1. alpha  - Alpha  [not available: no plan]") for line in said))
+        self.assertTrue(any(line.startswith("  *2. beta  - Beta  [25% of quota used]") for line in said))
+        self.assertEqual(cfg.roles["lead"].partner.provider, "beta")  # alpha cannot be the partner either
 
     def test_configure_asks_before_replacing_a_file_and_keeps_a_backup(self):
         with tempfile.TemporaryDirectory() as d:
@@ -240,12 +289,12 @@ class GuidedSetupTests(unittest.TestCase):
             target.write_text(GOOD, encoding="utf-8")
             args = cli.build_parser().parse_args(["configure", "--path", str(target)])
             with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
-                    mock.patch("builtins.input", side_effect=[""] * 9 + ["n"]), \
+                    mock.patch("builtins.input", side_effect=[""] * 11 + ["n"]), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(args.func(args), 1)
             self.assertEqual(target.read_text(encoding="utf-8"), GOOD)
             with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
-                    mock.patch("builtins.input", side_effect=[""] * 10), \
+                    mock.patch("builtins.input", side_effect=[""] * 12), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(args.func(args), 0)
             self.assertEqual((Path(d) / "agent-hopper.toml.bak").read_text(encoding="utf-8"), GOOD)
@@ -272,17 +321,17 @@ class WizardTests(unittest.TestCase):
         answers = iter([
             "alpha,beta",            # providers
             # receptionist
-            "", "2", "", "y",        # provider, model #2 (small), effort default, fallbacks
+            "", "2", "", "",         # provider, model #2 (small), effort default, suggested fallbacks
             # lead
-            "beta", "", "", "y",     # provider beta, recommended model/effort, fallbacks
+            "beta", "", "", "",      # provider beta, recommended model/effort, suggested fallbacks
             "",                      # access: run default
             "y", "", "", "", "4",    # critic: yes, provider default (alpha), model, effort, rounds
             # mid
-            "", "", "medium", "n",   # no fallbacks
+            "", "", "medium", "none",  # no fallbacks
             "",                      # access: run default
             "n",                     # no critic
             # simple
-            "", "", "", "y", "full", "n",
+            "", "", "", "", "full", "n",
             # handover
             "10%", "4%",
         ])

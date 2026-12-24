@@ -86,7 +86,13 @@ provider = "claude"          # başkan: ortak cevabı yazar, işi uygular
 model = "opus"
 effort = "high"
 partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+# isteğe bağlı: biri kotasını bitirince sırayla kim yerine geçer
+# fallbacks = [{ provider = "antigravity", model = "gemini-helium-high" }]           # lead için
+# partner_fallbacks = [{ provider = "antigravity", model = "gemini-helium-high" }]   # partner için
 ```
+
+Yedek yoksa kotası olan üye tek başına devam eder. `agent-hopper configure` ikisini de sorar ve
+seçerken her aboneliğin kotasını gösterir.
 
 ### Lead'in kendi CLI'ında (`agent-hopper`)
 
@@ -109,7 +115,8 @@ Claude Code'un bütün arayüzüyle konuşursun; partner arka planda çalışır
   kaydeder. Partner, katılmadığı mesajları (ör. `solo:`) sonra okur.
 - **`agent-hopper -c`** aynı konuşmayı açar. Hem Opus hem partner kendi oturumlarıyla devam eder.
 - **Kota:**
-  - Partnerin kotası biterse araçlar bunu söyler, Opus tek başına devam eder.
+  - Partnerin kotası biterse araçlar bunu söyler, Opus tek başına devam eder; partnerin yedekleri
+    varsa (`partner_fallbacks`) kotası olan ilk yedek partnerin yerine geçer.
   - Opus'un kotası biterse Claude Code durur. `agent-hopper -c` yazdığında bu sefer **partnerin
     CLI'ı** (Codex) lead olarak açılır. Partner olarak kullandığı oturumla açıldığı için bütün
     tartışmaları bilir.
