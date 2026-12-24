@@ -1,23 +1,46 @@
 # agent-hopper
 
+[![test](https://github.com/<owner>/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/<owner>/agent-hopper/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+
 [English](README.md)
 
-Zaten ödediğin AI aboneliklerini (Claude, ChatGPT/Codex, …) API key olmadan, tek bir çoklu-agent
-ekibi olarak birlikte kullanır. Her agent kendi sağlayıcısının resmi CLI'ında, senin girişinle
-çalışır.
+**Zaten abone olduğun AI kodlama agent'larını tek bir ekipte çalıştır.** agent-hopper her agent'ına
+(Claude Code, Codex CLI, Qwen Code, ...) bir rol verir, onları birbirlerinin işini görmeden paralel
+çalıştırır ve sana bir şey gelmeden önce birbirlerini kontrol ettirir.
 
-- **Lead çifti:** Doğrudan lead'le konuşursun; her mesajın aynı anda iki güçlü modele gider
-  (ör. Claude Opus ve GPT Astra). İkisi kendi başına düşünür, birbirinin önerisine bakar ve ortak
-  bir cevapta anlaşır. Biri işi yapar, diğeri sonucu kontrol eder.
-- **Ekip:** Ucuz bir resepsiyonist her isteği doğru seviyeye yollar: lead, orta ya da basit. Her
-  seviyenin kendi sağlayıcısı, modeli ve effort'u vardır; istersen başka bir sağlayıcıdan kritik de.
-- **Kota devri:** Bir aboneliğin kotası bitmek üzereyken iş, bağlamıyla birlikte diğerine geçer.
-- **Sağlayıcılar plugin:** Yeni bir servis agent-hopper'a dokunmadan eklenir.
+- **Agent'ları rollere tek bir dosyada ata.** Her role istediğin sağlayıcı, model ve effort,
+  yedekleriyle. Ekibi `agent-hopper.toml`'u düzenleyerek ya da `agent-hopper configure` ile değiştir.
+- **Önce bağımsız çalışma, sonra çapraz kontrol.** Lead çiftinde farklı sağlayıcılardan iki model
+  her isteği önce kendi başına, paralel araştırır; sonra birbirinin önerisini okuyup eleştirir ve
+  tek bir cevapta anlaşır: alternatifler ve hâlâ farklı düşündükleri yerle birlikte. Biri işi yapar,
+  diğeri sonucu kontrol eder: çıktılar, test sonuçları, metrikler.
+- **Kota bitince durmaz.** Bir abonelik bitmek üzereyken iş, devir notuyla başka bir agent'a geçer;
+  kota geri gelince geri döner.
+- **Kendi CLI'ların, kendi girişlerin.** Her agent sağlayıcının değiştirilmemiş resmi CLI'ıdır ve
+  senin hesabınla girişlidir; yani senin aboneliğini ve alışık olduğun arayüzü kullanır.
+  agent-hopper giriş bilgilerine hiç dokunmaz.
 
-Desteklenen sağlayıcılar: **Claude Code** (`claude`), **OpenAI Codex CLI** (`codex`), **Qwen Code**
-(`qwen`), **Google Antigravity CLI** (`agy`), **Meta Muse Code** (`muse`).
+```
+sen ──► lead çifti ──► Claude Opus ─┐  kendi başlarına, paralel öneri
+                     └► GPT Astra  ─┤  birbirinin önerisini inceleme
+                                    └► tek ortak cevap ──► işi Opus yapar ──► sonucu Astra kontrol eder
+```
 
-Durum: erken aşama, yazarı her gün kullanıyor. macOS'ta denendi; CI testleri Ubuntu'da da çalıştırır.
+İki düzen:
+
+- **Lead çifti** (önerilen): lead'le onun kendi CLI'ında (ör. Claude Code) konuşursun; her mesajın
+  başka bir sağlayıcıdan olan partnerine de gider.
+- **Ekip:** Ucuz bir resepsiyonist her isteği lead, orta ya da basit bir agent'a yollar; her birinin
+  kendi sağlayıcısı ve modeli vardır, istersen başka bir sağlayıcıdan kritik de.
+
+Sağlayıcılar: **Claude Code** (`claude`), **OpenAI Codex CLI** (`codex`), **Qwen Code** (`qwen`),
+**Google Antigravity CLI** (`agy`), **Meta Muse Code** (`muse`), ve [plugin](docs/PLUGINS.md)
+olarak daha fazlası.
+
+Durum: erken aşama (0.x), yazarı her gün kullanıyor. macOS'ta denendi; CI testleri Ubuntu ve
+macOS'ta çalıştırır.
 
 ## Hızlı başlangıç
 
@@ -213,9 +236,21 @@ oturum için verilir, ayar dosyaların değişmez. Kapatmak için: `agent-hopper
 `NO_COLOR=1` renkleri kapatır, `FORCE_COLOR=1` pipe'ta da renk kullanır, `AGENT_HOPPER_ASCII=1`
 emoji yerine düz ASCII kullanır.
 
+## Kullanım koşulları
+
+agent-hopper her sağlayıcının resmi, değiştirilmemiş CLI'ını kendi bilgisayarında, kendi hesabınla
+girişli olarak çalıştırır; tıpkı senin elle çalıştıracağın gibi. Giriş bilgilerini ya da token'ları
+okumaz, saklamaz, paylaşmaz. Bir proxy ya da API değildir: aboneliğinden başkalarına hizmet veremez.
+
+Nasıl kullandığına sağlayıcının koşulları yine de uygulanır: sıradan, bireysel kullanımı varsayan
+kullanım limitleri ve otomatik kullanım kuralları dahil. Kullandığın planların koşullarını oku, ör.
+[Claude Code'un yasal ve uyumluluk sayfası](https://code.claude.com/docs/en/legal-and-compliance) ve
+[OpenAI'ın kullanım koşulları](https://openai.com/policies/row-terms-of-use/). agent-hopper bağımsız
+bir projedir; hiçbir sağlayıcı tarafından yapılmamış ya da onaylanmamıştır.
+
 ## Güvenlik
 
-Agent'lar verdiğin yetkiyle çalışır (`read-only`, `workspace-write` ya da `full`). `full` ile
+Ayrıca bkz. [SECURITY.md](SECURITY.md). Agent'lar verdiğin yetkiyle çalışır (`read-only`, `workspace-write` ya da `full`). `full` ile
 Claude Code `--dangerously-skip-permissions` ile, Codex de sandbox dışında çalışır: bilgisayarında
 sormadan her komutu çalıştırabilirler. Bunu sadece bunu istediğin projelerde kullan.
 
@@ -228,7 +263,7 @@ uvx ruff check src tests                                     # lint
 uv tool install -e .                                         # checkout'unu `agent-hopper` olarak kullan
 ```
 
-Kodun düzeni için [AGENTS.md](AGENTS.md), yeni sağlayıcı eklemek için
+Katkı için [CONTRIBUTING.md](CONTRIBUTING.md), kodun düzeni için [AGENTS.md](AGENTS.md), yeni sağlayıcı eklemek için
 [docs/PLUGINS.md](docs/PLUGINS.md), tasarım ve araştırma notları için
 [docs/DESIGN.md](docs/DESIGN.md).
 

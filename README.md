@@ -1,24 +1,46 @@
 # agent-hopper
 
+[![test](https://github.com/<owner>/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/<owner>/agent-hopper/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+
 [Türkçe](README.tr.md)
 
-Use the AI subscriptions you already pay for (Claude, ChatGPT/Codex, ...) together, as one
-multi-agent team, without API keys. Each agent runs in its provider's own official CLI with your
-own sign-in.
+**Put the AI coding agents you already subscribe to on one team.** agent-hopper gives each of
+your agents (Claude Code, Codex CLI, Qwen Code, ...) a role, runs them in parallel without them
+seeing each other's work, and has them check each other before anything reaches you.
 
-- **Lead pair:** you talk to one lead, and every message goes to two strong models at once
-  (for example Claude Opus and GPT Astra). Both think it through on their own, check each other's
-  proposal, and agree on an answer. One of them does the work and the other checks the result.
-- **Team:** a cheap receptionist sends each request to the right level: lead, mid or simple.
-  Each level has its own provider, model and effort, and optionally a critic from another provider.
-- **Quota handover:** when one subscription's quota is about to run out, the work moves to another
-  one together with its context.
-- **Provider plugins:** a new service is added without touching agent-hopper.
+- **Assign agents to roles in one file.** Any provider, model and effort for any role, with
+  fallbacks. Change the team by editing `agent-hopper.toml` or running `agent-hopper configure`.
+- **Independent work, then a cross-check.** In a lead pair, two models from different providers
+  research every request on their own, in parallel, then read and critique each other's proposal
+  and agree on one answer, with the alternatives and where they still differ. One does the work;
+  the other checks the result: outputs, test results, metrics.
+- **Keeps going when a quota runs out.** When one subscription is nearly used up, its work moves
+  to another agent with a handover note, and comes back when the quota does.
+- **Your own CLIs, your own sign-ins.** Every agent is the provider's unmodified official CLI,
+  signed in with your own account, so it uses your subscription and its usual interface.
+  agent-hopper never touches your credentials.
 
-Supported providers: **Claude Code** (`claude`), **OpenAI Codex CLI** (`codex`), **Qwen Code**
-(`qwen`), **Google Antigravity CLI** (`agy`), **Meta Muse Code** (`muse`).
+```
+you ──► lead pair ──► Claude Opus ─┐  propose on their own, in parallel
+                    └► GPT Astra  ─┤  review each other's proposal
+                                   └► one joint answer ──► Opus does the work ──► Astra checks the result
+```
 
-Status: early, used daily by its author. Tested on macOS; CI also runs the tests on Ubuntu.
+Two setups:
+
+- **Lead pair** (recommended): you talk to the lead in its own CLI (such as Claude Code), and every
+  message also goes to its partner from another provider.
+- **Team:** a cheap receptionist sends each request to a lead, mid or simple agent, each with its
+  own provider and model, optionally with a critic from another provider.
+
+Providers: **Claude Code** (`claude`), **OpenAI Codex CLI** (`codex`), **Qwen Code** (`qwen`),
+**Google Antigravity CLI** (`agy`), **Meta Muse Code** (`muse`), and more as
+[plugins](docs/PLUGINS.md).
+
+Status: early (0.x), used every day by its author. Tested on macOS; CI runs the tests on Ubuntu and
+macOS.
 
 ## Quick start
 
@@ -233,9 +255,21 @@ that session only; your settings files are not changed. `agent-hopper --no-statu
 `NO_COLOR=1` turns colors off, `FORCE_COLOR=1` keeps them in a pipe, `AGENT_HOPPER_ASCII=1` uses
 plain ASCII instead of emoji.
 
+## Terms of use
+
+agent-hopper runs each provider's official, unmodified CLI on your own machine, signed in with your
+own account, the way you would run it yourself. It does not read, store or share sign-ins or
+tokens, and it is not a proxy or an API: it cannot serve other people from your subscription.
+
+Your provider's terms still apply to how you use it, including usage limits that assume ordinary,
+individual use, and rules on automated use. Read them for the plans you use, for example
+[Claude Code's legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) and
+[OpenAI's terms of use](https://openai.com/policies/row-terms-of-use/). agent-hopper is an
+independent project, not made or endorsed by any of the providers.
+
 ## Safety
 
-Agents run with the access you give them (`read-only`, `workspace-write` or `full`). With `full`,
+See also [SECURITY.md](SECURITY.md). Agents run with the access you give them (`read-only`, `workspace-write` or `full`). With `full`,
 Claude Code runs with `--dangerously-skip-permissions` and Codex outside its sandbox: they may run
 any command on your machine without asking. Use it only in projects where that is what you want.
 
@@ -248,7 +282,7 @@ uvx ruff check src tests                                     # lint
 uv tool install -e .                                         # use your checkout as `agent-hopper`
 ```
 
-See [AGENTS.md](AGENTS.md) for how the code is organised, [docs/PLUGINS.md](docs/PLUGINS.md) to
+See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute, [AGENTS.md](AGENTS.md) for how the code is organised, [docs/PLUGINS.md](docs/PLUGINS.md) to
 add a provider, and [docs/DESIGN.md](docs/DESIGN.md) for design and research notes (in Turkish).
 
 ## License

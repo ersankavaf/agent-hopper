@@ -80,6 +80,24 @@ examples/           pair.toml and team.toml
   user's message so they can see it).
 - **Keep user-facing strings plain**: say what happened and what to do next.
 
+## Code style
+
+- ruff enforces the rules in pyproject.toml (pyflakes, likely bugs, modern syntax, sorted imports),
+  line length 120. Type hints on public functions; `from __future__ import annotations` at the top.
+- Each module starts with a docstring that says what it is for; keep it true when you change the
+  module.
+- Prefer small dataclasses over dicts for state that crosses modules (`config.RoleConfig`,
+  `run.RunResult`, `pair.TurnResult`).
+
+## Security
+
+- Never read, copy or send a provider's credentials or tokens. Start the official CLI and let it
+  sign in; if a feature seems to need a token, it is the wrong design.
+- Never build a shell command from strings: pass argument lists to the runner.
+- Agents' output is untrusted text. Do not execute it, and do not let it change access levels.
+- `full` access must stay something the user sets in the config or on the command line, never a
+  default.
+
 ## Tests
 
 - Tests never start a real provider CLI and never use the network. Providers take a `runner`
