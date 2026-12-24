@@ -76,7 +76,7 @@ wget -qO- https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install
 Stay on one release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | AGENT_HOPPER_VERSION=0.2.0 sh
+curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | AGENT_HOPPER_VERSION=0.3.0 sh
 ```
 
 With Python 3.11+, as a Python tool:
@@ -118,14 +118,54 @@ flowchart TB
 
 ## ✨ Why agent-hopper
 
-- 🎭 **Any agent, any role.** Pick the provider, model and effort for each role in one file, or let
-  `configure` ask you.
+- 🎭 **Any agent, any role.** Name your own roles, pick the provider, model and effort for each, and
+  say who hands work to whom, in one file, or let `configure` ask you.
 - 🔀 **Two opinions, not one.** Models from different companies make different mistakes, so they
   catch each other's.
 - 🔋 **Never stuck on a quota.** When one subscription runs low, the work moves on with its context,
   and comes back later.
 - 🔐 **Your CLIs, your sign-ins.** Each agent is the provider's own unmodified CLI; agent-hopper
   never touches your credentials.
+
+## 🧱 Build your own team
+
+The lead pair is one setup. You can also design the whole team: as many roles as you like, with
+names of your own, each done by one agent or by a pair, handing work to each other.
+
+```toml
+[team]
+front = "architect"                  # the role you talk to
+
+[roles.architect]
+does = "designs the solution, splits the work, reviews results"
+provider = "claude"
+model = "opus"
+partner = { provider = "codex", model = "gpt-6.3-astra" }   # this role is a pair
+delegates_to = ["coder", "video"]                           # it may hand subtasks to these
+
+[roles.coder]
+does = "writes and fixes code, with tests"
+provider = "codex"
+model = "gpt-6.3-astra"
+partner = { provider = "claude", model = "opus" }           # a pair too, the other way round
+
+[roles.video]
+does = "ffmpeg and other video jobs"
+provider = "claude"
+model = "haiku"
+access = "full"                                             # may run commands
+```
+
+- **`does`** says what a role is for; the receptionist and the roles that delegate pick by it.
+- **`partner`** turns any role into a pair, wherever its work comes from: you, the receptionist,
+  or another role that delegates to it.
+- **`delegates_to`** lists who a role may hand subtasks to. Circles are refused by
+  `agent-hopper config check`.
+- **`front`** is who you talk to: any role, or `receptionist` for a cheap agent that sends each
+  request to the role that fits.
+
+`agent-hopper configure` builds such a team with you, question by question ("Your own team"). The
+full example is [examples/custom.toml](examples/custom.toml).
 
 ## 🧩 Works with
 
@@ -143,7 +183,7 @@ More can be added as [plugins](docs/PLUGINS.md).
 
 | Type | What happens |
 | --- | --- |
-| `agent-hopper` | Opens the lead's own CLI (such as Claude Code). Every message also goes to the partner. |
+| `agent-hopper` | Opens the CLI of the role you talk to (such as Claude Code). With a pair, every message also goes to the partner. |
 | `solo: ...` | This message stays with the lead alone: faster and cheaper. |
 | `agent-hopper -c` | Continue where you left off, with both members' sessions. |
 | `agent-hopper configure` | Change the team. Shows each subscription's quota while you choose. |

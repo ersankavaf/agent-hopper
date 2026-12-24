@@ -9,6 +9,17 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.3.0
+
+- Build your own team: roles can have any name and say what they are for (`does`); any role but
+  the receptionist can be a pair (`partner`), and a pair works as a pair wherever its work comes
+  from; `delegates_to` says who a role may hand subtasks to, and subtasks can delegate on;
+  `[team] front` picks the role you talk to. `agent-hopper configure` has a "Your own team" setup,
+  and `examples/custom.toml` shows one. Existing setup files work as before:
+  `lead` still delegates to `mid` and `simple` unless it says otherwise.
+- `agent-hopper` opens the CLI of the role you talk to even when it has no partner, with its
+  delegate tool; `agent-hopper run --role` takes any role of the setup.
+- `config show` says what each role does, who it hands work to, and which one you talk to.
 - Two icons that GNOME Terminal (Ubuntu's default) draws narrower than other terminals are
   replaced, so text after them no longer overlaps there; a test keeps new icons safe.
 
