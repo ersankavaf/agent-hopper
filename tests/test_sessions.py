@@ -4,7 +4,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -18,7 +17,6 @@ from agent_hopper import cli, config, delegate, mcpserver, orchestrator, recepti
 from agent_hopper import run as run_mod
 from agent_hopper.providers import claude, codex
 from agent_hopper.sessions import SessionStore
-
 from tests.test_handover import FakeProvider, done, init, say
 from tests.test_reception import CFG, cfg
 

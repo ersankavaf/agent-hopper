@@ -9,7 +9,6 @@ from pathlib import Path
 
 from agent_hopper import config, orchestrator
 from agent_hopper.chat import Chat, parse_decision
-
 from tests.test_handover import FakeProvider, done, init
 
 CFG = """
@@ -64,7 +63,7 @@ class ChatTests(unittest.TestCase):
             try:
                 return next(feed)
             except StopIteration:
-                raise EOFError
+                raise EOFError from None
 
         opts = orchestrator.RunOptions(workdir=self.workdir, poll_interval=30)
         return Chat(cfg, {"rec": self.rec, "work": self.work}, opts, read_line=read_line, out=self.out, err=self.err)

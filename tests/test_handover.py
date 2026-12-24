@@ -7,8 +7,17 @@ import unittest
 from pathlib import Path
 
 from agent_hopper.config import AgentSpec, HandoverRules, RoleConfig
-from agent_hopper.handover import (OK, SWITCH, WRAP_UP, WRAP_UP_PROMPT, Activity, Handoff, HandoverRunner, decide,
-                                   prompt_from_handoff_file)
+from agent_hopper.handover import (
+    OK,
+    SWITCH,
+    WRAP_UP,
+    WRAP_UP_PROMPT,
+    Activity,
+    Handoff,
+    HandoverRunner,
+    decide,
+    prompt_from_handoff_file,
+)
 from agent_hopper.providers import claude
 from agent_hopper.providers.base import Provider
 from agent_hopper.quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow

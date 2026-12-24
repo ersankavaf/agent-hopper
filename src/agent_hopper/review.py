@@ -22,9 +22,9 @@ what the critic finds, for at most `critic_rounds` rounds.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 from .config import AgentSpec, HandoverRules, RoleConfig
 from .handover import ChainResult, HandoverRunner, Resume
@@ -181,7 +181,7 @@ class ReviewedRunner:
         return HandoverRunner(critic_role, self.rules, self.providers, workdir=self.workdir,
                               access="read-only", timeout=self.critic_timeout, **kwargs)
 
-    def run(self, task: str, *, prompt: str | None = None, resume: "Resume | str | None" = None,
+    def run(self, task: str, *, prompt: str | None = None, resume: Resume | str | None = None,
             review: bool = True, critic_resume: str | None = None,
             critic_prompt: str | None = None) -> ReviewedResult:
         """critic_resume: a session of the critic's agent to review in (a pair's

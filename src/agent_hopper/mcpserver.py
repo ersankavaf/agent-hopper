@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, TextIO
+from typing import Any, TextIO
 
 Progress = Callable[[str], None]
 # A tool handler gets the call's arguments and a progress callback, and returns

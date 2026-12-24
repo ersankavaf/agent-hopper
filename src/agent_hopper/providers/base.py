@@ -110,7 +110,7 @@ class Provider(ABC):
 
     # ---- optional, added in API v1 with safe defaults ----------------------
 
-    def run(self, request: "RunRequest") -> "JsonlAgentRun":
+    def run(self, request: RunRequest) -> JsonlAgentRun:
         """Start an agent headless and return a run that streams AgentEvents.
 
         Implementations must honour request.access (read-only /

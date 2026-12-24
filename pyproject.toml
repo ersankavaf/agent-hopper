@@ -24,3 +24,11 @@ muse = "agent_hopper.providers.muse:MuseProvider"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_hopper"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+# pyflakes, real errors, likely bugs, modern syntax, import order
+select = ["F", "E9", "B", "UP", "I"]

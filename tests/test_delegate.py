@@ -3,7 +3,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import sys
 import tempfile
 import tomllib
 import unittest
@@ -11,7 +10,6 @@ from pathlib import Path
 
 from agent_hopper import config, delegate, router
 from agent_hopper.proc import JsonRpcStdioClient
-
 from tests.test_handover import FakeProvider, done, init, say
 
 CFG_TEXT = """

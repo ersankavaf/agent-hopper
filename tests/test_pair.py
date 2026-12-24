@@ -10,7 +10,6 @@ from pathlib import Path
 from agent_hopper import config, orchestrator
 from agent_hopper.chat import Chat
 from agent_hopper.pair import Pair, PairStore, split_meta
-
 from tests.test_handover import FakeProvider, done, init, report
 
 CFG = """

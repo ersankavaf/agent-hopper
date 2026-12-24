@@ -6,10 +6,21 @@ from the provider plugins, so the wizard works for any provider installed.
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
-from .config import (ACCESS_LEVELS, ROLES, ROLES_WITH_ACCESS, ROLES_WITH_CRITIC, AgentSpec, Config, HandoverRules, ProviderSettings,
-                     RoleConfig, ConfigError, parse_fraction)
+from .config import (
+    ACCESS_LEVELS,
+    ROLES,
+    ROLES_WITH_ACCESS,
+    ROLES_WITH_CRITIC,
+    AgentSpec,
+    Config,
+    ConfigError,
+    HandoverRules,
+    ProviderSettings,
+    RoleConfig,
+    parse_fraction,
+)
 from .providers.base import Provider
 
 Ask = Callable[[str, str], str]  # (prompt, default) -> answer; empty answer means default
@@ -53,7 +64,7 @@ def _choose_model(provider: Provider, tier: str, ask: Ask, say: Say) -> AgentSpe
         say(f"    models for {provider.name}:")
         for i, m in enumerate(models, 1):
             say(f"      {i}. {m.id:<18} {m.description}")
-    answer = ask(f"    model (number or name)", rec.model if rec and rec.model else "")
+    answer = ask("    model (number or name)", rec.model if rec and rec.model else "")
     model = answer.strip() or None
     if model and model.isdigit() and 1 <= int(model) <= len(models):
         model = models[int(model) - 1].id

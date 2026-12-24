@@ -12,7 +12,8 @@ import os
 import re
 import sys
 import unicodedata
-from typing import Iterable, TextIO
+from collections.abc import Iterable
+from typing import TextIO
 
 from . import run as run_mod
 
@@ -227,7 +228,7 @@ def table(headers: Iterable[str], rows: list[list[str]], stream: TextIO | None =
 
     def line(cells: list[str]) -> str:
         sep = style(v, GRAY, stream=stream)
-        return sep + sep.join(f" {pad(c, w)} " for c, w in zip(cells, widths)) + sep
+        return sep + sep.join(f" {pad(c, w)} " for c, w in zip(cells, widths, strict=False)) + sep
 
     out = [edge(tl, tm, tr), line([style(x, BOLD, stream=stream) for x in headers]), edge(ml, mm, mr)]
     out += [line(r) for r in rows]

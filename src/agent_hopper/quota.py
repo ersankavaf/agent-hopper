@@ -8,7 +8,7 @@ know which provider it is looking at.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 # Well-known window ids. Providers should map their windows onto these when
@@ -59,7 +59,7 @@ class QuotaReport:
     source: str = ""  # how the data was obtained, for debugging
     error: str | None = None  # set when the quota could not be read
     note: str | None = None  # why the provider is blocked when no window explains it
-    fetched_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    fetched_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     @property
     def ok(self) -> bool:
@@ -97,7 +97,7 @@ def from_epoch(seconds: float | int | None) -> datetime | None:
     seconds = float(seconds)
     if seconds > 1e11:  # clearly milliseconds
         seconds /= 1000.0
-    return datetime.fromtimestamp(seconds, tz=timezone.utc)
+    return datetime.fromtimestamp(seconds, tz=UTC)
 
 
 def clamp_fraction(value: float) -> float:

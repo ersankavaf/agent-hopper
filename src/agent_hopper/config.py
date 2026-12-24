@@ -314,7 +314,7 @@ def validate(config: Config, providers: dict[str, Any] | None = None) -> list[Is
         if name not in providers:
             err(f"providers.{name}", f"no provider plugin named '{name}' (installed: {', '.join(providers) or 'none'})")
         elif config.providers[name].enabled and not providers[name].is_installed():
-            warn(f"providers.{name}", f"enabled, but its CLI is not installed on this machine")
+            warn(f"providers.{name}", "enabled, but its CLI is not installed on this machine")
 
     for role in REQUIRED_ROLES:
         if role not in config.roles:

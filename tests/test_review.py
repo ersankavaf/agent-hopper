@@ -8,7 +8,6 @@ from pathlib import Path
 from agent_hopper.config import AgentSpec, HandoverRules, RoleConfig
 from agent_hopper.quota import QuotaReport
 from agent_hopper.review import APPROVE, REVISE, ReviewedRunner, parse_verdict
-
 from tests.test_handover import FakeProvider, done, init, report
 
 RULES = HandoverRules(0.05, 0.03)

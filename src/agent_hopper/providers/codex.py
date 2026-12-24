@@ -13,15 +13,27 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .. import __version__
 from ..proc import JsonRpcError, JsonRpcStdioClient
 from ..quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow, clamp_fraction, from_epoch
-from ..run import (ERROR, MESSAGE, OTHER, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun, RunRequest,
-                   RunState, shorten)
+from ..run import (
+    ERROR,
+    MESSAGE,
+    OTHER,
+    SESSION,
+    TOOL_CALL,
+    TOOL_RESULT,
+    AgentEvent,
+    JsonlAgentRun,
+    RunRequest,
+    RunState,
+    shorten,
+)
 from .base import AgentCheck, ModelInfo, Provider, Recommendation
 
 _KNOWN_WINDOWS = {300: (FIVE_HOUR, "5h"), 10080: (WEEKLY, "weekly")}
@@ -345,7 +357,7 @@ class CodexProvider(Provider):
             if snapshot:
                 windows, blocked = parse_rollout_limits(snapshot)
                 # A window whose reset time has passed says nothing about now.
-                now = datetime.now(timezone.utc)
+                now = datetime.now(UTC)
                 fresh = [w for w in windows if w.resets_at is None or w.resets_at > now]
                 if not fresh:
                     return QuotaReport(self.name, source=source,

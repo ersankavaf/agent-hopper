@@ -16,8 +16,18 @@ from agent_hopper import cli, registry
 from agent_hopper.providers import claude, codex
 from agent_hopper.providers.base import Provider
 from agent_hopper.quota import QuotaReport
-from agent_hopper.run import (ERROR, MESSAGE, QUOTA, SESSION, TOOL_CALL, TOOL_RESULT, JsonlAgentRun, McpServer,
-                              RunRequest, RunState)
+from agent_hopper.run import (
+    ERROR,
+    MESSAGE,
+    QUOTA,
+    SESSION,
+    TOOL_CALL,
+    TOOL_RESULT,
+    JsonlAgentRun,
+    McpServer,
+    RunRequest,
+    RunState,
+)
 
 CLAUDE_STREAM = [
     {"type": "system", "subtype": "init", "session_id": "f4bc10bd", "model": "claude-haiku-5-5"},

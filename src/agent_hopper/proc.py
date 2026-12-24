@@ -12,8 +12,9 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 
 @dataclass
@@ -127,7 +128,7 @@ class JsonRpcStdioClient:
         except Exception:
             self._proc.kill()
 
-    def __enter__(self) -> "JsonRpcStdioClient":
+    def __enter__(self) -> JsonRpcStdioClient:
         return self
 
     def __exit__(self, *exc: object) -> None:

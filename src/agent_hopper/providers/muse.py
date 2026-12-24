@@ -37,8 +37,18 @@ from pathlib import Path
 from typing import Any
 
 from ..quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow, clamp_fraction, from_epoch
-from ..run import (ERROR, MESSAGE, OTHER, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun,
-                   RunRequest, RunState)
+from ..run import (
+    ERROR,
+    MESSAGE,
+    OTHER,
+    SESSION,
+    TOOL_CALL,
+    TOOL_RESULT,
+    AgentEvent,
+    JsonlAgentRun,
+    RunRequest,
+    RunState,
+)
 from .base import ModelInfo, Provider, Recommendation
 
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")

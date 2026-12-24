@@ -14,13 +14,24 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow, clamp_fraction, from_epoch
-from ..run import (ERROR, MESSAGE, QUOTA, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun, RunRequest,
-                   RunState, shorten)
+from ..run import (
+    ERROR,
+    MESSAGE,
+    QUOTA,
+    SESSION,
+    TOOL_CALL,
+    TOOL_RESULT,
+    AgentEvent,
+    JsonlAgentRun,
+    RunRequest,
+    RunState,
+    shorten,
+)
 from .base import AgentCheck, ModelInfo, Provider, Recommendation
 
 # From `claude --help`: --effort <low, medium, high, xhigh, max>; --model takes
@@ -63,7 +74,7 @@ def parse_reset(text: str, now: datetime | None = None) -> datetime | None:
         tz = ZoneInfo(m["tz"]) if m["tz"] else datetime.now().astimezone().tzinfo
     except (ZoneInfoNotFoundError, ValueError):
         tz = datetime.now().astimezone().tzinfo
-    now = (now or datetime.now(timezone.utc)).astimezone(tz)
+    now = (now or datetime.now(UTC)).astimezone(tz)
 
     hour = int(m["hour"]) % 12 + (12 if m["ampm"].lower() == "pm" else 0)
     minute = int(m["min"] or 0)
@@ -82,7 +93,7 @@ def parse_reset(text: str, now: datetime | None = None) -> datetime | None:
         candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if candidate < now:
             candidate += timedelta(days=1)
-    return candidate.astimezone(timezone.utc)
+    return candidate.astimezone(UTC)
 
 
 def parse_usage_text(text: str, now: datetime | None = None) -> list[QuotaWindow]:

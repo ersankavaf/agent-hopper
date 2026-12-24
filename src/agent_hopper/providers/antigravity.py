@@ -38,8 +38,19 @@ from pathlib import Path
 from typing import Any
 
 from ..quota import WEEKLY, QuotaReport, QuotaWindow, clamp_fraction
-from ..run import (ERROR, MESSAGE, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun, McpServer,
-                   RunRequest, RunState, shorten)
+from ..run import (
+    ERROR,
+    MESSAGE,
+    SESSION,
+    TOOL_CALL,
+    TOOL_RESULT,
+    AgentEvent,
+    JsonlAgentRun,
+    McpServer,
+    RunRequest,
+    RunState,
+    shorten,
+)
 from . import claude
 from .base import ModelInfo, Provider, Recommendation
 

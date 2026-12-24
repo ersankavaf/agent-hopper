@@ -11,26 +11,22 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
-
+from datetime import UTC, datetime
 from pathlib import Path
 
-from . import __version__, registry, wizard
+from . import __version__, display, orchestrator, registry, wizard
 from . import config as config_mod
-from . import display, orchestrator
 from . import delegate as delegate_mod
 from . import handover as handover_mod
-from . import review as review_mod
 from . import router as router_mod
 from . import run as run_mod
 from .providers.base import StatusLine
-from .sessions import SessionStore
 from .quota import QuotaReport
+from .sessions import SessionStore
 
 
 def _human_delta(when: datetime, now: datetime) -> str:
@@ -60,7 +56,7 @@ def _clip(text: str, limit: int = 48) -> str:
 
 
 def _quota_table(reports: list[QuotaReport], out=None) -> str:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     out = out or sys.stdout
     rows = []
     for rep in reports:
@@ -123,7 +119,7 @@ def _load_config(args: argparse.Namespace) -> config_mod.Config | None:
         return config_mod.load(args.config)
     except config_mod.ConfigError as exc:
         display.error(str(exc))
-        raise SystemExit(2)
+        raise SystemExit(2) from None
 
 
 def cmd_quota(args: argparse.Namespace) -> int:
@@ -252,7 +248,7 @@ def _summary(cfg: config_mod.Config) -> None:
 def cmd_config(args: argparse.Namespace) -> int:
     if args.action == "path":
         found = config_mod.find_config(args.config)
-        print(found if found else f"no config (create one with: agent-hopper init)")
+        print(found if found else "no config (create one with: agent-hopper init)")
         return 0 if found else 1
     cfg = _load_config(args)
     if cfg is None:
@@ -667,6 +663,7 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config) -> int:
     send every message to the partner too, and the partner as tools."""
     import shutil
     import uuid
+
     from . import front as front_mod
     from . import pair as pair_mod
 

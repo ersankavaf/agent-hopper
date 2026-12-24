@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from unittest import mock
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest import mock
 
 from agent_hopper import registry
 from agent_hopper.cli import main
@@ -17,7 +17,7 @@ from agent_hopper.providers.claude import ClaudeProvider, parse_rate_limit_event
 from agent_hopper.providers.codex import CodexProvider, is_usage_limit_error, parse_app_server_limits
 from agent_hopper.quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow
 
-NOW = datetime(2026, 12, 12, 8, 15, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 12, 8, 15, tzinfo=UTC)
 
 USAGE_TEXT = """You are currently using your subscription to power your Claude Code usage
 
@@ -98,15 +98,15 @@ class ClaudeTests(unittest.TestCase):
         self.assertAlmostEqual(windows[FIVE_HOUR].used, 0.07)
         self.assertAlmostEqual(windows[WEEKLY].used, 0.41)
         # 12:20pm Europe/London in December is 12:20 UTC
-        self.assertEqual(windows[FIVE_HOUR].resets_at, datetime(2026, 12, 12, 12, 20, tzinfo=timezone.utc))
-        self.assertEqual(windows[WEEKLY].resets_at, datetime(2026, 12, 13, 16, 0, tzinfo=timezone.utc))
+        self.assertEqual(windows[FIVE_HOUR].resets_at, datetime(2026, 12, 12, 12, 20, tzinfo=UTC))
+        self.assertEqual(windows[WEEKLY].resets_at, datetime(2026, 12, 13, 16, 0, tzinfo=UTC))
 
     def test_reset_rolls_into_next_year(self):
         got = parse_reset("resets Jan 2 at 9am (UTC)", now=NOW)
-        self.assertEqual(got, datetime(2027, 1, 2, 9, 0, tzinfo=timezone.utc))
+        self.assertEqual(got, datetime(2027, 1, 2, 9, 0, tzinfo=UTC))
 
     def test_reset_time_only_means_next_occurrence(self):
-        self.assertEqual(parse_reset("resets 7am (UTC)", now=NOW), datetime(2026, 12, 13, 7, 0, tzinfo=timezone.utc))
+        self.assertEqual(parse_reset("resets 7am (UTC)", now=NOW), datetime(2026, 12, 13, 7, 0, tzinfo=UTC))
 
     def test_rate_limit_event(self):
         windows, blocked = parse_rate_limit_event(RATE_LIMIT_EVENT)

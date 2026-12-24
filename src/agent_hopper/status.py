@@ -21,10 +21,11 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from .config import Config
 
@@ -111,7 +112,7 @@ class JobBoard:
     def start(self, role: str, task: str, *, parent: str | None = None) -> Job:
         self.dir.mkdir(parents=True, exist_ok=True)
         self._prune()
-        job_id = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{role}-{uuid.uuid4().hex[:6]}"
+        job_id = f"{datetime.now(UTC):%Y%m%d-%H%M%S}-{role}-{uuid.uuid4().hex[:6]}"
         return Job(self.dir / f"{job_id}.json", {
             "id": job_id, "role": role, "task": " ".join(task.split())[:200], "parent": parent,
             "state": "running", "started": time.time(), "pid": os.getpid(), "agent": "", "step": ""})

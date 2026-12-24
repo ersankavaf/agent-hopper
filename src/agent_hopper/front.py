@@ -43,7 +43,7 @@ from . import run as run_mod
 from . import status as status_mod
 from .config import AgentSpec, Config
 from .pair import PROPOSE, RESULT_REVIEW, Member, Pair, split_meta
-from .run import ERROR, TOOL_CALL, McpServer
+from .run import McpServer
 
 SERVER_NAME = "agent_hopper_pair"
 TOOLS = ("partner_proposal", "partner_discuss", "partner_check", "partner_start", "partner_note", "quota")
@@ -440,7 +440,7 @@ class Desk:
         threading.Thread(target=self.watch_inbox, args=(stop,), daemon=True).start()
         tools = [mcpserver.Tool(d, h) for d, h in zip(tool_definitions(self.partner.name),
                                                       (self.t_proposal, self.t_discuss, self.t_check, self.t_start,
-                                                       self.t_note, self.t_quota))]
+                                                       self.t_note, self.t_quota), strict=True)]
         resources = []
         if self.statusline:
             tools.append(mcpserver.Tool(STATUS_TOOL_DEF, lambda a, p: (True, f"status: {STATUS_URI}")))

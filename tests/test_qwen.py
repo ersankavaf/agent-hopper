@@ -11,7 +11,7 @@ from pathlib import Path
 from agent_hopper import registry
 from agent_hopper.handover import Activity
 from agent_hopper.providers import qwen
-from agent_hopper.run import ERROR, MESSAGE, SESSION, TOOL_CALL, McpServer, RunRequest, RunState
+from agent_hopper.run import ERROR, SESSION, TOOL_CALL, McpServer, RunRequest, RunState
 
 NO_AUTH = {"type": "result", "subtype": "error_during_execution", "session_id": "b384b6e3", "is_error": True,
            "num_turns": 0, "usage": {"input_tokens": 0, "output_tokens": 0}, "permission_denials": [],

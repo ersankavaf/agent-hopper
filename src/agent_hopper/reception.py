@@ -22,7 +22,7 @@ import json
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +30,8 @@ from . import config as config_mod
 from . import mcpserver, orchestrator
 from . import run as run_mod
 from .config import Config
-from .sessions import RESUME_NOTE, SessionStore, cut_off_session
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
+from .sessions import RESUME_NOTE, SessionStore, cut_off_session
 
 SERVER_NAME = "agent_hopper"
 TOOLS = ("dispatch", "quota")
@@ -176,7 +176,7 @@ class Reception:
 
         log_dir = self.opts.workdir / LOG_DIR
         log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{role_name}.log"
+        log_path = log_dir / f"{datetime.now(UTC):%Y%m%d-%H%M%S}-{role_name}.log"
         with log_path.open("a", encoding="utf-8") as log:
             log.write(f"# {role_name} job\n\n{task}\n\n")
 

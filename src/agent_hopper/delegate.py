@@ -13,17 +13,17 @@ Progress is logged to <workdir>/.agent-hopper/logs/.
 
 from __future__ import annotations
 
-import json
 import os
 import sys
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, TextIO
+from typing import Any, TextIO
 
 from . import config as config_mod
 from . import mcpserver
-from . import status as status_mod
 from . import run as run_mod
+from . import status as status_mod
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
 from .sessions import RESUME_NOTE, SessionStore, cut_off_session
 
@@ -137,7 +137,7 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
                     pass
         log_dir = workdir / LOG_DIR
         log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{role}.log"
+        log_path = log_dir / f"{datetime.now(UTC):%Y%m%d-%H%M%S}-{role}.log"
         job = status_mod.JobBoard(workdir).start(role, task, parent=os.environ.get(PARENT_JOB_ENV))
         with log_path.open("a", encoding="utf-8") as log:
             log.write(f"# {role} subtask\n\n{task}\n\n")

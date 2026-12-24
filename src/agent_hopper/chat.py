@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, TextIO
+from typing import Any, TextIO
 
 from . import config as config_mod
 from . import display, orchestrator
@@ -157,7 +158,7 @@ class Chat:
                 setattr(self.state, key, saved[key])
         return True
 
-    def _role_session(self, role_name: str) -> "Resume | None":
+    def _role_session(self, role_name: str) -> Resume | None:
         saved, role = self.state.role_sessions.get(role_name), self.cfg.roles[role_name]
         if isinstance(saved, str):
             return role.primary, saved

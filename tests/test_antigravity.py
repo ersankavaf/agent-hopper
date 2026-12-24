@@ -14,8 +14,16 @@ from agent_hopper.handover import Activity
 from agent_hopper.proc import RunResult
 from agent_hopper.providers import antigravity as agy
 from agent_hopper.quota import WEEKLY
-from agent_hopper.run import (ERROR, MESSAGE, SESSION, TOOL_CALL, TOOL_RESULT, JsonlAgentRun, McpServer,
-                              RunRequest, RunState)
+from agent_hopper.run import (
+    ERROR,
+    MESSAGE,
+    SESSION,
+    TOOL_CALL,
+    TOOL_RESULT,
+    McpServer,
+    RunRequest,
+    RunState,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "agy_write_file.jsonl"
 

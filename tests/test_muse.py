@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 from agent_hopper import registry
-from agent_hopper.handover import SWITCH, decide
 from agent_hopper.config import HandoverRules
+from agent_hopper.handover import SWITCH, decide
 from agent_hopper.proc import RunResult
 from agent_hopper.providers import muse
 from agent_hopper.quota import FIVE_HOUR, WEEKLY

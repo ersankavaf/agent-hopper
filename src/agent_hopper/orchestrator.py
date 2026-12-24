@@ -6,20 +6,20 @@ actor-critic review for a role, then runs it.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from . import config as config_mod
 from . import delegate as delegate_mod
 from . import registry
 from . import run as run_mod
 from . import status as status_mod
-from .handover import Resume, SessionHook
-from .sessions import SessionStore
 from .config import AgentSpec, Config, RoleConfig
+from .handover import Resume, SessionHook
 from .providers.base import Provider
 from .review import ReviewedResult, ReviewedRunner
+from .sessions import SessionStore
 
 Notice = Callable[[str], None]
 EventHook = Callable[..., None]
@@ -65,7 +65,7 @@ def prepare_role(cfg: Config, role_name: str, opts: RunOptions) -> RoleConfig:
 
 def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Provider], opts: RunOptions,
              on_event: EventHook, on_notice: Notice, prompt: str | None = None,
-             resume: "Resume | str | None" = None,
+             resume: Resume | str | None = None,
              critic_resume: str | None = None,
              critic_prompt: str | None = None) -> tuple[RoleConfig, ReviewedResult]:
     """Run `task` with the role's chain. `prompt` is what the first agent gets

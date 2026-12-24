@@ -53,11 +53,12 @@ import json
 import os
 import re
 import threading
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from . import config as config_mod
 from . import orchestrator
@@ -881,7 +882,7 @@ class Pair:
         self._show(result)
         impl = result.impl_status if result.implemented else ""
         self.store.add_turn({"n": n, "user": message, "answer": result.answer, "members": result.members,
-                             "impl": impl, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+                             "impl": impl, "at": datetime.now(UTC).isoformat(timespec="seconds")})
         # Whoever took part has been told every earlier turn and knows this
         # one's question; it is told this turn's outcome (the pair's answer,
         # the implementation) next time.
@@ -897,7 +898,7 @@ class Pair:
     def _open_log(self, n: int, message: str) -> Path:
         folder = self.opts.workdir / LOG_DIR
         folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-pair-{n}.log"
+        path = folder / f"{datetime.now(UTC):%Y%m%d-%H%M%S}-pair-{n}.log"
         path.write_text(f"# pair turn {n}\n\n{message}\n\n", encoding="utf-8")
         return path
 

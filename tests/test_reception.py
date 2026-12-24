@@ -12,7 +12,6 @@ from pathlib import Path
 from agent_hopper import config, mcpserver, orchestrator, reception
 from agent_hopper.proc import JsonRpcStdioClient
 from agent_hopper.providers import claude, codex, qwen
-
 from tests.test_handover import FakeProvider, done, init
 
 CFG = """

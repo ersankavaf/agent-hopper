@@ -28,10 +28,10 @@ import re
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable
 
 from .config import AgentSpec, Config, HandoverRules, RoleConfig
 from .providers.base import Provider
@@ -157,7 +157,7 @@ class Handoff:
     activity: Activity
     from_session: str | None = None
     git_status: str | None = None
-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def mechanical_note(self) -> str:
         a = self.activity
@@ -289,7 +289,7 @@ class HandoverRunner:
         self.notice = on_notice or (lambda text: None)
 
     @classmethod
-    def from_config(cls, config: Config, role: str, providers: dict[str, Provider], **kwargs) -> "HandoverRunner":
+    def from_config(cls, config: Config, role: str, providers: dict[str, Provider], **kwargs) -> HandoverRunner:
         return cls(config.roles[role], config.handover, providers, **kwargs)
 
     # -- public -------------------------------------------------------------

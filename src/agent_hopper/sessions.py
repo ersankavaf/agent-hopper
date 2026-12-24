@@ -24,8 +24,9 @@ import fcntl
 import json
 import os
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from .config import AgentSpec, RoleConfig
 
@@ -102,7 +103,7 @@ class SessionStore:
             group[role] = {"provider": provider, "agent": agent, "session_id": session_id,
                            "task": (task or old.get("task") or "")[:300], "updated": time.time()}
 
-    def resume_for(self, kind: str, role: RoleConfig) -> "Resume | None":
+    def resume_for(self, kind: str, role: RoleConfig) -> Resume | None:
         """The session to resume for `role` and the agent of the role that made
         it (a session only continues on the CLI that made it)."""
         entry = self.agent(kind, role.name)
