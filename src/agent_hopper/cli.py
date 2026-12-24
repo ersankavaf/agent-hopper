@@ -1,6 +1,6 @@
 """agent-hopper: one team of AI agents across the subscriptions you already have.
 
-  agent-hopper                 talk to the receptionist in its own CLI (Claude Code, Codex, ...)
+  agent-hopper                 talk to the lead (or the receptionist) in its own CLI (Claude Code, Codex, ...)
   agent-hopper chat            the same in agent-hopper's own simple chat
   agent-hopper run "task"      one task, headless
   agent-hopper configure       set up this folder by answering a few questions
