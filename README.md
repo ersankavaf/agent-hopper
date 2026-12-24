@@ -90,15 +90,15 @@ uv tool install git+https://github.com/ersankavaf/agent-hopper
 You talk to one **lead**. Behind it are two models from different companies:
 
 ```mermaid
-flowchart LR
-    you(["🧑 You"]) -->|one message| opus["🧠 Claude Opus<br/><i>the lead</i>"]
-    you -->|same message| astra["🤝 GPT Astra<br/><i>the partner</i>"]
-    opus -->|own proposal| review{{"🔍 read and critique<br/>each other's proposal"}}
-    astra -->|own proposal| review
-    review --> answer(["💬 one joint answer<br/>+ alternatives"])
+flowchart TB
+    you(["🧑 You: one message"])
+    you --> opus["🧠 Claude Opus · the lead<br/>researches on its own"]
+    you --> astra["🤝 GPT Astra · the partner<br/>researches on its own"]
+    opus --> review{{"🔍 each reads and critiques<br/>the other's proposal"}}
+    astra --> review
+    review --> answer(["💬 one joint answer, with the alternatives"])
     answer --> work["🛠️ Opus does the work"]
-    work --> check["✅ Astra checks the result<br/>tests · outputs · metrics"]
-    check --> you
+    work --> check["✅ Astra checks the result: tests, outputs, metrics"]
 ```
 
 1. **Independent first:** both research your request on their own, in parallel, without seeing
@@ -109,12 +109,14 @@ flowchart LR
 
 ## ✨ Why agent-hopper
 
-|  |  |
-| --- | --- |
-| 🎭 **Any agent, any role** | Pick the provider, model and effort for each role in one file, or let `configure` ask you. |
-| 🔀 **Two opinions, not one** | Models from different companies make different mistakes, so they catch each other's. |
-| 🔋 **Never stuck on a quota** | When one subscription runs low, the work moves on, with its context, and comes back later. |
-| 🔐 **Your CLIs, your sign-ins** | Each agent is the provider's own unmodified CLI. agent-hopper never touches your credentials. |
+- 🎭 **Any agent, any role.** Pick the provider, model and effort for each role in one file, or let
+  `configure` ask you.
+- 🔀 **Two opinions, not one.** Models from different companies make different mistakes, so they
+  catch each other's.
+- 🔋 **Never stuck on a quota.** When one subscription runs low, the work moves on with its context,
+  and comes back later.
+- 🔐 **Your CLIs, your sign-ins.** Each agent is the provider's own unmodified CLI; agent-hopper
+  never touches your credentials.
 
 ## 🧩 Works with
 

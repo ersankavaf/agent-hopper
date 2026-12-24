@@ -89,15 +89,15 @@ uv tool install git+https://github.com/ersankavaf/agent-hopper
 Tek bir **lead**'le konuşursun. Arkasında farklı şirketlerden iki model vardır:
 
 ```mermaid
-flowchart LR
-    you(["🧑 Sen"]) -->|tek mesaj| opus["🧠 Claude Opus<br/><i>lead</i>"]
-    you -->|aynı mesaj| astra["🤝 GPT Astra<br/><i>partner</i>"]
-    opus -->|kendi önerisi| review{{"🔍 birbirinin önerisini<br/>okur ve eleştirir"}}
-    astra -->|kendi önerisi| review
-    review --> answer(["💬 tek ortak cevap<br/>+ alternatifler"])
+flowchart TB
+    you(["🧑 Sen: tek mesaj"])
+    you --> opus["🧠 Claude Opus · lead<br/>kendi başına araştırır"]
+    you --> astra["🤝 GPT Astra · partner<br/>kendi başına araştırır"]
+    opus --> review{{"🔍 her biri diğerinin<br/>önerisini okur ve eleştirir"}}
+    astra --> review
+    review --> answer(["💬 tek ortak cevap, alternatiflerle"])
     answer --> work["🛠️ işi Opus yapar"]
-    work --> check["✅ sonucu Astra kontrol eder<br/>testler · çıktılar · metrikler"]
-    check --> you
+    work --> check["✅ sonucu Astra kontrol eder: testler, çıktılar, metrikler"]
 ```
 
 1. **Önce bağımsız:** ikisi de isteğini kendi başına, paralel ve birbirini görmeden araştırır.
@@ -107,12 +107,14 @@ flowchart LR
 
 ## ✨ Neden agent-hopper
 
-|  |  |
-| --- | --- |
-| 🎭 **Her agent, her rol** | Her rolün sağlayıcısını, modelini ve effort'unu tek bir dosyada seç ya da `configure` sorsun. |
-| 🔀 **Bir değil, iki görüş** | Farklı şirketlerin modelleri farklı hatalar yapar, o yüzden birbirlerininkini yakalar. |
-| 🔋 **Kotada takılmaz** | Bir abonelik bitmek üzereyken iş bağlamıyla birlikte devam eder, sonra geri döner. |
-| 🔐 **Kendi CLI'ların, kendi girişlerin** | Her agent sağlayıcının değiştirilmemiş kendi CLI'ıdır. agent-hopper giriş bilgilerine dokunmaz. |
+- 🎭 **Her agent, her rol.** Her rolün sağlayıcısını, modelini ve effort'unu tek bir dosyada seç ya
+  da `configure` sorsun.
+- 🔀 **Bir değil, iki görüş.** Farklı şirketlerin modelleri farklı hatalar yapar, o yüzden
+  birbirlerininkini yakalar.
+- 🔋 **Kotada takılmaz.** Bir abonelik bitmek üzereyken iş bağlamıyla birlikte devam eder, sonra
+  geri döner.
+- 🔐 **Kendi CLI'ların, kendi girişlerin.** Her agent sağlayıcının değiştirilmemiş kendi CLI'ıdır;
+  agent-hopper giriş bilgilerine dokunmaz.
 
 ## 🧩 Desteklenen CLI'lar
 
