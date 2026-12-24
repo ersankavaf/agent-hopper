@@ -1,6 +1,6 @@
 # agent-hopper
 
-[![test](https://github.com/<owner>/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/<owner>/agent-hopper/actions/workflows/test.yml)
+[![test](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
@@ -49,7 +49,7 @@ Codex CLI). agent-hopper uses their subscriptions; it never asks for a key.
 
 ```bash
 # 1. install (Linux and macOS; no Python, uv or sudo needed)
-curl -fsSL https://raw.githubusercontent.com/<owner>/agent-hopper/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | sh
 
 # 2. in your project folder, answer a few questions; this writes agent-hopper.toml
 cd ~/my-project
@@ -68,7 +68,7 @@ you have. To stay on one release: `curl -fsSL .../install.sh | AGENT_HOPPER_VERS
 remove it, delete those two paths. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 With Python 3.11+ you can also install it as a Python tool:
-`uv tool install git+https://github.com/<owner>/agent-hopper` (or `pipx install ...`).
+`uv tool install git+https://github.com/ersankavaf/agent-hopper` (or `pipx install ...`).
 
 `agent-hopper configure` asks which setup you want (pair or team), which subscription and model
 each member uses, how hard they think, and what they may do in your project. Its defaults come from
@@ -281,7 +281,7 @@ any command on your machine without asking. Use it only in projects where that i
 ## Development
 
 ```bash
-git clone https://github.com/<owner>/agent-hopper && cd agent-hopper
+git clone https://github.com/ersankavaf/agent-hopper && cd agent-hopper
 PYTHONPATH=src python3 -m unittest discover -s tests -t .   # tests (no network, no model calls)
 uvx ruff check src tests                                     # lint
 uv tool install -e .                                         # use your checkout as `agent-hopper`

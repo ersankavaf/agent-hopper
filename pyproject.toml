@@ -22,6 +22,11 @@ classifiers = [
 ]
 dependencies = []  # standard library only, on purpose (see AGENTS.md)
 
+[project.urls]
+Homepage = "https://github.com/ersankavaf/agent-hopper"
+Issues = "https://github.com/ersankavaf/agent-hopper/issues"
+Changelog = "https://github.com/ersankavaf/agent-hopper/blob/main/CHANGELOG.md"
+
 [project.scripts]
 agent-hopper = "agent_hopper.cli:main"
 

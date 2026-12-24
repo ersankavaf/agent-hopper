@@ -1,6 +1,6 @@
 # agent-hopper
 
-[![test](https://github.com/<owner>/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/<owner>/agent-hopper/actions/workflows/test.yml)
+[![test](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
@@ -49,7 +49,7 @@ agent-hopper onların aboneliğini kullanır, hiçbir key istemez.
 
 ```bash
 # 1. kur (Linux ve macOS; Python, uv ya da sudo gerekmez)
-curl -fsSL https://raw.githubusercontent.com/<owner>/agent-hopper/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | sh
 
 # 2. proje klasöründe birkaç soruyu cevapla; agent-hopper.toml dosyasını yazar
 cd ~/projem
@@ -68,7 +68,7 @@ sürümde kalmak için: `curl -fsSL .../install.sh | AGENT_HOPPER_VERSION=0.1.0 
 o iki yolu sil. Her sürümde neyin değiştiği [CHANGELOG.md](CHANGELOG.md) dosyasında.
 
 Python 3.11+ varsa Python aracı olarak da kurabilirsin:
-`uv tool install git+https://github.com/<owner>/agent-hopper` (ya da `pipx install ...`).
+`uv tool install git+https://github.com/ersankavaf/agent-hopper` (ya da `pipx install ...`).
 
 `agent-hopper configure` sana hangi düzeni istediğini (çift ya da ekip), her üyenin hangi abonelik
 ve modeli kullanacağını, ne kadar düşüneceğini ve projende neler yapabileceğini sorar. Varsayılanlar
@@ -262,7 +262,7 @@ sormadan her komutu çalıştırabilirler. Bunu sadece bunu istediğin projelerd
 ## Geliştirme
 
 ```bash
-git clone https://github.com/<owner>/agent-hopper && cd agent-hopper
+git clone https://github.com/ersankavaf/agent-hopper && cd agent-hopper
 PYTHONPATH=src python3 -m unittest discover -s tests -t .   # testler (ağ yok, model çağrısı yok)
 uvx ruff check src tests                                     # lint
 uv tool install -e .                                         # checkout'unu `agent-hopper` olarak kullan

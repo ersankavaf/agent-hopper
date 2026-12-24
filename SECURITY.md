@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report security problems privately, through
-[GitHub's private vulnerability reporting](https://github.com/<owner>/agent-hopper/security/advisories/new),
+[GitHub's private vulnerability reporting](https://github.com/ersankavaf/agent-hopper/security/advisories/new),
 not in a public issue. Include what you ran, what happened, and what an attacker could do with it.
 The maintainer will reply as soon as possible.
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or update agent-hopper: no Python, uv or sudo needed.
 #
-#   curl -fsSL https://raw.githubusercontent.com/<owner>/agent-hopper/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | sh
 #
 # Downloads the prebuilt agent-hopper for this machine from the GitHub release,
 # checks it against the release's SHA256SUMS, and installs it for this user only:
@@ -17,7 +17,7 @@
 
 set -eu
 
-REPO="<owner>/agent-hopper"
+REPO="ersankavaf/agent-hopper"
 VERSION="${AGENT_HOPPER_VERSION:-latest}"
 HOME_DIR="${AGENT_HOPPER_HOME:-$HOME/.local/share/agent-hopper}"
 BIN_DIR="${AGENT_HOPPER_BIN_DIR:-$HOME/.local/bin}"

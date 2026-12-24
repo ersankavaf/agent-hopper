@@ -13,7 +13,7 @@ Thanks for helping. Bug reports, provider plugins and fixes are all welcome.
 ## Making a change
 
 ```bash
-git clone https://github.com/<owner>/agent-hopper && cd agent-hopper
+git clone https://github.com/ersankavaf/agent-hopper && cd agent-hopper
 PYTHONPATH=src python3 -m unittest discover -s tests -t .   # tests: no network, no model calls
 uvx ruff check src tests                                     # lint
 ```
