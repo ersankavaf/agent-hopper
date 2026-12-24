@@ -8,4 +8,4 @@
 - [ ] `uvx ruff check src tests` passes
 - [ ] New behaviour has a test
 - [ ] `CHANGELOG.md` has a line under `## Unreleased` (if users notice the change)
-- [ ] `README.md` and `README.tr.md` are updated (if they describe what changed)
+- [ ] `README.md` is updated (if it describes what changed)

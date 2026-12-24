@@ -23,7 +23,7 @@ uvx ruff check src tests                                     # lint
   for coding agents, and it is just as true for people.
 - Add a test for every fix and feature. Tests must not start a real provider CLI.
 - Add a line under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md) for anything users notice.
-- Keep `README.md` and `README.tr.md` in step when you change what they describe.
+- Update `README.md` when you change what it describes.
 - Commit messages: a short imperative subject line, then why.
 
 Pull requests run the tests on Ubuntu and macOS and ruff. By contributing you agree that your

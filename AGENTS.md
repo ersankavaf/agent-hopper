@@ -133,7 +133,7 @@ packaging/          build.py: the prebuilt executable; install.sh (repo root) in
 
 ## Docs and commits
 
-- `README.md` (English) and `README.tr.md` (Turkish) say the same thing: change both.
-- A new command or option goes into both READMEs and the CLI `--help` text.
+- `README.md` is in English and the only README.
+- A new command or option goes into `README.md` and the CLI `--help` text.
 - Commit messages: a short imperative subject line, then why the change was made.
 - Never commit secrets, `.agent-hopper/` folders, or personal paths and names in examples or tests.

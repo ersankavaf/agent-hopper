@@ -12,8 +12,6 @@ and check each other's work before anything reaches you.
 ![platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**English** · [Türkçe](README.tr.md)
-
 </div>
 
 ## ⚡ Install
