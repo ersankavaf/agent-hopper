@@ -8,12 +8,18 @@ on:
 permissions:
   contents: read
 
+# macOS runs on GitHub's Intel runner: the arm64 ones (macos-latest) were often
+# not available at all ("not acquired ... capacity constraints"), which failed
+# every run. The arm64 build is built and tried on a Mac at release time
+# (packaging/local_release.py). GitHub retires its Intel macOS runners in fall
+# 2027; move back to macos-latest then.
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
     steps:
@@ -41,7 +47,7 @@ jobs:
       matrix:
         include:
           - { runner: ubuntu-24.04, container: "quay.io/pypa/manylinux_2_28_x86_64" }
-          - { runner: macos-latest }
+          - { runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     steps:
