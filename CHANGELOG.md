@@ -1,0 +1,24 @@
+# Changelog
+
+What changed in each release. The version follows [semantic versioning](https://semver.org/):
+while it starts with `0.`, a new minor version (0.2.0) may change the setup file or the commands;
+a new patch version (0.1.1) only fixes things.
+
+The setup file (`agent-hopper.toml`) has its own `version`. It changes only when an old file can
+no longer be read, and the release notes say how to update it.
+
+## Unreleased
+
+## 0.1.0
+
+First public release.
+
+- Lead pair: two models from different providers think every request through together, check
+  each other, and one does the work while the other checks the result. Works in the lead's own CLI
+  (`agent-hopper`) and in agent-hopper's own chat (`agent-hopper chat`), with `solo:` / `/solo`
+  for one model only.
+- Team: a receptionist routes work to lead, mid and simple roles, with optional critics.
+- Quota handover to fallbacks, `agent-hopper -c` to continue, a live status line.
+- `agent-hopper configure`: guided setup.
+- Providers: Claude Code, Codex CLI, Qwen Code, Antigravity CLI, Muse Code, and a plugin
+  interface for more.

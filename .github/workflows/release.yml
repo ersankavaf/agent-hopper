@@ -1,0 +1,33 @@
+name: release
+
+# Push a tag such as v0.2.0 to make a release. The tag must match __version__
+# in src/agent_hopper/__init__.py, and CHANGELOG.md must have a "## 0.2.0" section.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Tests
+        run: python -m unittest discover -s tests -t .
+        env:
+          PYTHONPATH: src
+      - name: Check the tag, the version and the changelog agree
+        run: |
+          version=$(PYTHONPATH=src python -c "import agent_hopper; print(agent_hopper.__version__)")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME but __version__ is $version"; exit 1; }
+          awk -v v="$version" '$0 == "## " v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no '## $version' section"; exit 1; }
+      - name: Create the GitHub release
+        run: gh release create "$GITHUB_REF_NAME" --title "agent-hopper $GITHUB_REF_NAME" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -110,6 +110,10 @@ class ParseTests(unittest.TestCase):
             with self.subTest(label), self.assertRaises(ConfigError):
                 load_text(text)
 
+    def test_a_newer_config_version_says_to_update(self):
+        with self.assertRaisesRegex(ConfigError, "newer agent-hopper.*uv tool upgrade agent-hopper"):
+            load_text("version = 2")
+
 
 class ValidateTests(unittest.TestCase):
     def issues(self, text):

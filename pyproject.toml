@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-hopper"
-version = "0.1.0"
+dynamic = ["version"]  # from src/agent_hopper/__init__.py, the only place it is written
 description = "Run your existing AI subscriptions (Claude, Codex, ...) as one multi-agent team."
 readme = "README.md"
 requires-python = ">=3.11"  # tomllib
@@ -33,6 +33,9 @@ codex = "agent_hopper.providers.codex:CodexProvider"
 qwen = "agent_hopper.providers.qwen:QwenProvider"
 antigravity = "agent_hopper.providers.antigravity:AntigravityProvider"
 muse = "agent_hopper.providers.muse:MuseProvider"
+
+[tool.hatch.version]
+path = "src/agent_hopper/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_hopper"]

@@ -38,7 +38,10 @@ agent-hopper          # opens the lead's own CLI (such as Claude Code)
 agent-hopper -c       # later: continue where you left off
 ```
 
-Update with `uv tool upgrade agent-hopper`. `pipx install git+https://...` works too.
+Update with `uv tool upgrade agent-hopper`; `agent-hopper --version` shows which version you
+have. To stay on one release, install its tag: `uv tool install git+https://github.com/<owner>/agent-hopper@v0.1.0`.
+What changed in each release is in [CHANGELOG.md](CHANGELOG.md). `pipx install git+https://...`
+works too.
 
 `agent-hopper configure` asks which setup you want (pair or team), which subscription and model
 each member uses, how hard they think, and what they may do in your project. Its defaults come from

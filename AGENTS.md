@@ -89,6 +89,20 @@ examples/           pair.toml and team.toml
 - Capture stdout and stderr in tests that run commands, so the test output stays clean.
 - A bug fix comes with a test that fails without it.
 
+## Versions and releases
+
+- The version is written in one place: `__version__` in `src/agent_hopper/__init__.py`
+  (pyproject.toml reads it from there). `agent-hopper --version` prints it.
+- Semantic versioning. While it is `0.x`: a change to the setup file or the commands is a new
+  minor version (0.2.0); a fix only is a patch (0.1.1).
+- Every user-visible change gets a line under `## Unreleased` in `CHANGELOG.md`.
+- The setup file has its own `CONFIG_VERSION` (`config.py`). Raise it only when an old file can no
+  longer be read; prefer reading old keys too. Say in the changelog how to update a file.
+- To release: rename `## Unreleased` to `## X.Y.Z` (and add a new empty `## Unreleased`), set
+  `__version__ = "X.Y.Z"`, commit, then `git tag vX.Y.Z && git push origin main vX.Y.Z`. The
+  release workflow checks that the tag, `__version__` and the changelog agree, runs the tests and
+  creates the GitHub release. Only release when the user asks.
+
 ## Docs and commits
 
 - `README.md` (English) and `README.tr.md` (Turkish) say the same thing: change both.

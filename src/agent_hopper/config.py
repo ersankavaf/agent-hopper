@@ -185,7 +185,11 @@ def _agent(raw: Any, where: str) -> AgentSpec:
 def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     version = data.get("version", CONFIG_VERSION)
     if version != CONFIG_VERSION:
-        raise ConfigError(f"version: this agent-hopper reads config version {CONFIG_VERSION}, file has {version!r}")
+        hint = ("this file was written by a newer agent-hopper; update it with: uv tool upgrade agent-hopper"
+                if isinstance(version, int) and version > CONFIG_VERSION else
+                "see CHANGELOG.md for what changed, or write a new one with: agent-hopper configure")
+        raise ConfigError(f"version: this agent-hopper reads config version {CONFIG_VERSION}, "
+                          f"the file has {version!r}; {hint}")
     unknown = set(data) - {"version", "providers", "roles", "handover"}
     if unknown:
         raise ConfigError(f"unknown top-level key(s): {', '.join(sorted(unknown))}")

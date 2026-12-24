@@ -37,7 +37,10 @@ agent-hopper          # lead'in kendi CLI'ını açar (ör. Claude Code)
 agent-hopper -c       # sonra: kaldığın yerden devam
 ```
 
-Güncellemek için: `uv tool upgrade agent-hopper`. `pipx install git+https://...` de çalışır.
+Güncellemek için: `uv tool upgrade agent-hopper`; hangi sürümün kurulu olduğunu
+`agent-hopper --version` gösterir. Bir sürümde kalmak için onun etiketini kur:
+`uv tool install git+https://github.com/<owner>/agent-hopper@v0.1.0`. Her sürümde neyin
+değiştiği [CHANGELOG.md](CHANGELOG.md) dosyasında. `pipx install git+https://...` de çalışır.
 
 `agent-hopper configure` sana hangi düzeni istediğini (çift ya da ekip), her üyenin hangi abonelik
 ve modeli kullanacağını, ne kadar düşüneceğini ve projende neler yapabileceğini sorar. Varsayılanlar
