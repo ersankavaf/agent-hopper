@@ -64,7 +64,7 @@ The installer downloads the prebuilt agent-hopper for your machine from the late
 checks it against the release's checksums, and installs it for your user only
 (`~/.local/share/agent-hopper`, with the command in `~/.local/bin`). It works with `curl` or
 `wget`, whichever you have. Run the same line again to update; `agent-hopper --version` shows what
-you have. To stay on one release: `curl -fsSL .../install.sh | AGENT_HOPPER_VERSION=0.1.0 sh`. To
+you have. To stay on one release: `curl -fsSL .../install.sh | AGENT_HOPPER_VERSION=0.2.0 sh`. To
 remove it, delete those two paths. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 With Python 3.11+ you can also install it as a Python tool:

@@ -9,6 +9,8 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.2.0
+
 - A lead pair's partner can have fallbacks too: `partner_fallbacks` in `[roles.lead]`.
 - `agent-hopper configure` shows each subscription's quota, or why it cannot be used, next to
   it; asks who stands in for the lead and the partner (other subscriptions first); lets each

@@ -64,7 +64,7 @@ Kurulum betiği bilgisayarına uygun hazır agent-hopper'ı son sürümden indir
 doğrular ve sadece senin kullanıcın için kurar (`~/.local/share/agent-hopper`, komut
 `~/.local/bin` içinde). `curl` ya da `wget`, hangisi varsa onunla çalışır. Güncellemek için aynı
 satırı tekrar çalıştır; `agent-hopper --version` hangi sürümün kurulu olduğunu gösterir. Bir
-sürümde kalmak için: `curl -fsSL .../install.sh | AGENT_HOPPER_VERSION=0.1.0 sh`. Kaldırmak için
+sürümde kalmak için: `curl -fsSL .../install.sh | AGENT_HOPPER_VERSION=0.2.0 sh`. Kaldırmak için
 o iki yolu sil. Her sürümde neyin değiştiği [CHANGELOG.md](CHANGELOG.md) dosyasında.
 
 Python 3.11+ varsa Python aracı olarak da kurabilirsin:

@@ -127,7 +127,9 @@ packaging/          build.py: the prebuilt executable; install.sh (repo root) in
   `__version__ = "X.Y.Z"`, commit, then `git tag vX.Y.Z && git push origin main vX.Y.Z`. The
   release workflow checks that the tag, `__version__` and the changelog agree, runs the tests and
   builds the prebuilt executables for Linux and macOS, and creates the GitHub release with them and
-  their SHA256SUMS. Only release when the user asks.
+  their SHA256SUMS. Only release when the user asks. If no macOS arm64 runner was available, the
+  release goes out without that build; add it from a Mac with
+  `python3 packaging/local_release.py vX.Y.Z` (it builds the tagged commit in a clean worktree).
 
 ## Docs and commits
 
