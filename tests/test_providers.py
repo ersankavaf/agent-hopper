@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -184,8 +186,10 @@ class PluginTests(unittest.TestCase):
         try:
             self.assertIs(registry.get("fake"), FakeProvider)
             with tempfile.TemporaryDirectory() as tmp, \
-                    mock.patch("agent_hopper.status.QUOTA_CACHE", Path(tmp) / "quota.json"):
+                    mock.patch("agent_hopper.status.QUOTA_CACHE", Path(tmp) / "quota.json"), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(main(["quota", "fake", "--json"]), 0)
+            self.assertEqual(json.loads(out.getvalue())[0]["provider"], "fake")
         finally:
             registry.unregister("fake")
 

@@ -8,7 +8,19 @@ version = "0.1.0"
 description = "Run your existing AI subscriptions (Claude, Codex, ...) as one multi-agent team."
 readme = "README.md"
 requires-python = ">=3.11"  # tomllib
-dependencies = []
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ersan Kavafoglu" }]
+keywords = ["ai", "agents", "claude-code", "codex", "multi-agent", "cli"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development",
+]
+dependencies = []  # standard library only, on purpose (see AGENTS.md)
 
 [project.scripts]
 agent-hopper = "agent_hopper.cli:main"
