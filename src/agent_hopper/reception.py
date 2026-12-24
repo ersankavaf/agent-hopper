@@ -19,15 +19,13 @@ that role's last job.
 from __future__ import annotations
 
 import json
-import os
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import mcpserver, orchestrator
+from . import mcpserver, orchestrator, proc
 from . import run as run_mod
 from .config import Config
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
@@ -111,15 +109,15 @@ def resume_notes(cfg: Config, workdir: Path) -> str:
 def server_spec(config_path: Path, workdir: Path, max_access: str | None = None,
                 statusline: bool = False) -> McpServer:
     """statusline: also serve the live status as an MCP status line (for Codex)."""
-    package_root = str(Path(__file__).resolve().parent.parent)  # works without installing
-    pythonpath = os.pathsep.join(p for p in (package_root, os.environ.get("PYTHONPATH")) if p)
+    command, *prefix = proc.self_command()
+    pythonpath = proc.self_pythonpath()
     return McpServer(
         name=SERVER_NAME,
-        command=sys.executable,
-        args=("-m", "agent_hopper", "--config", str(Path(config_path).resolve()), "mcp-receptionist",
+        command=command,
+        args=(*prefix, "--config", str(Path(config_path).resolve()), "mcp-receptionist",
               "--cwd", str(Path(workdir).resolve()), *(("--max-access", max_access) if max_access else ()),
               *(("--statusline",) if statusline else ())),
-        env=(("PYTHONPATH", pythonpath),),
+        env=(("PYTHONPATH", pythonpath),) if pythonpath else (),
         tools=TOOLS,
         tool_timeout_s=6 * 3600,  # a lead job with delegation and review can take hours
     )

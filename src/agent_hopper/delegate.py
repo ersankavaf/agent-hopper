@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from . import config as config_mod
-from . import mcpserver
+from . import mcpserver, proc
 from . import run as run_mod
 from . import status as status_mod
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
@@ -80,15 +80,16 @@ def server_spec(config_path: Path, workdir: Path, max_access: str | None = None,
                 parent_job: str | None = None) -> McpServer:
     """max_access: the run's --access, a ceiling for every subtask (None: roles use their own level)."""
     """How to launch this module as an MCP server for a lead agent's CLI."""
-    package_root = str(Path(__file__).resolve().parent.parent)  # works without installing
-    pythonpath = os.pathsep.join(p for p in (package_root, os.environ.get("PYTHONPATH")) if p)
+    command, *prefix = proc.self_command()
+    pythonpath = proc.self_pythonpath()
     return McpServer(
         name=SERVER_NAME,
-        command=sys.executable,
-        args=("-m", "agent_hopper", "--config", str(Path(config_path).resolve()), "mcp-delegate",
+        command=command,
+        args=(*prefix, "--config", str(Path(config_path).resolve()), "mcp-delegate",
               "--cwd", str(Path(workdir).resolve()),
               *(("--max-access", max_access) if max_access else ())),
-        env=(("PYTHONPATH", pythonpath), *(((PARENT_JOB_ENV, parent_job),) if parent_job else ())),
+        env=(*((("PYTHONPATH", pythonpath),) if pythonpath else ()),
+             *(((PARENT_JOB_ENV, parent_job),) if parent_job else ())),
         tools=(TOOL,),
     )
 

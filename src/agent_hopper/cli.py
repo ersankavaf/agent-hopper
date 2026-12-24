@@ -22,6 +22,7 @@ from . import __version__, display, orchestrator, registry, wizard
 from . import config as config_mod
 from . import delegate as delegate_mod
 from . import handover as handover_mod
+from . import proc as proc_mod
 from . import router as router_mod
 from . import run as run_mod
 from .providers.base import StatusLine
@@ -820,10 +821,10 @@ def _statusline_command(config_path: Path, workdir: Path) -> str:
     """The shell command a CLI's status line runs: `agent-hopper statusline`
     with this interpreter, so it works without installing too."""
     import shlex
-    package_root = str(Path(__file__).resolve().parent.parent)
-    argv = [sys.executable, "-m", "agent_hopper", "--config", str(Path(config_path).resolve()),
+    argv = [*proc_mod.self_command(), "--config", str(Path(config_path).resolve()),
             "statusline", "--cwd", str(Path(workdir).resolve())]
-    return f"PYTHONPATH={shlex.quote(package_root)} " + " ".join(shlex.quote(a) for a in argv)
+    env = "" if proc_mod.self_pythonpath() is None else f"PYTHONPATH={shlex.quote(proc_mod.PACKAGE_ROOT)} "
+    return env + " ".join(shlex.quote(a) for a in argv)
 
 
 def cmd_statusline(args: argparse.Namespace) -> int:

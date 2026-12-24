@@ -7,14 +7,38 @@ can replace real CLIs with canned output.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
+
+# ------------------------------------------------- starting agent-hopper again
+
+PACKAGE_ROOT = str(Path(__file__).resolve().parent.parent)
+
+
+def self_command() -> list[str]:
+    """The command that starts agent-hopper again (for hooks, MCP servers and
+    the status line): the prebuilt executable itself, or this interpreter
+    with `-m agent_hopper`."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable]
+    return [sys.executable, "-m", "agent_hopper"]
+
+
+def self_pythonpath() -> str | None:
+    """PYTHONPATH that lets `self_command()` find this package even when it is
+    not installed (run from a checkout). None for the prebuilt executable."""
+    if getattr(sys, "frozen", False):
+        return None
+    return os.pathsep.join(p for p in (PACKAGE_ROOT, os.environ.get("PYTHONPATH")) if p)
 
 
 @dataclass

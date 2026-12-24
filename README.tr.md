@@ -44,12 +44,12 @@ macOS'ta çalıştırır.
 
 ## Hızlı başlangıç
 
-Python 3.11+ ve en az bir sağlayıcı CLI'ı gerekir; kurulu ve girişli olmalı (çift için iki tane:
-ör. Claude Code ve Codex). agent-hopper onların aboneliğini kullanır, hiçbir key istemez.
+En az bir AI CLI'ı kurulu ve girişli olmalı (çift için iki tane: ör. Claude Code ve Codex CLI).
+agent-hopper onların aboneliğini kullanır, hiçbir key istemez.
 
 ```bash
-# 1. kur (uv: https://docs.astral.sh/uv/ ; gerekirse uygun Python'u kendisi indirir)
-uv tool install git+https://github.com/<owner>/agent-hopper
+# 1. kur (Linux ve macOS; Python, uv ya da sudo gerekmez)
+curl -fsSL https://raw.githubusercontent.com/<owner>/agent-hopper/main/install.sh | sh
 
 # 2. proje klasöründe birkaç soruyu cevapla; agent-hopper.toml dosyasını yazar
 cd ~/projem
@@ -60,10 +60,15 @@ agent-hopper          # lead'in kendi CLI'ını açar (ör. Claude Code)
 agent-hopper -c       # sonra: kaldığın yerden devam
 ```
 
-Güncellemek için: `uv tool upgrade agent-hopper`; hangi sürümün kurulu olduğunu
-`agent-hopper --version` gösterir. Bir sürümde kalmak için onun etiketini kur:
-`uv tool install git+https://github.com/<owner>/agent-hopper@v0.1.0`. Her sürümde neyin
-değiştiği [CHANGELOG.md](CHANGELOG.md) dosyasında. `pipx install git+https://...` de çalışır.
+Kurulum betiği bilgisayarına uygun hazır agent-hopper'ı son sürümden indirir, sürümün checksum'ıyla
+doğrular ve sadece senin kullanıcın için kurar (`~/.local/share/agent-hopper`, komut
+`~/.local/bin` içinde). `curl` ya da `wget`, hangisi varsa onunla çalışır. Güncellemek için aynı
+satırı tekrar çalıştır; `agent-hopper --version` hangi sürümün kurulu olduğunu gösterir. Bir
+sürümde kalmak için: `curl -fsSL .../install.sh | AGENT_HOPPER_VERSION=0.1.0 sh`. Kaldırmak için
+o iki yolu sil. Her sürümde neyin değiştiği [CHANGELOG.md](CHANGELOG.md) dosyasında.
+
+Python 3.11+ varsa Python aracı olarak da kurabilirsin:
+`uv tool install git+https://github.com/<owner>/agent-hopper` (ya da `pipx install ...`).
 
 `agent-hopper configure` sana hangi düzeni istediğini (çift ya da ekip), her üyenin hangi abonelik
 ve modeli kullanacağını, ne kadar düşüneceğini ve projende neler yapabileceğini sorar. Varsayılanlar

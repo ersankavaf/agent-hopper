@@ -31,14 +31,13 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import mcpserver, orchestrator
+from . import mcpserver, orchestrator, proc
 from . import run as run_mod
 from . import status as status_mod
 from .config import AgentSpec, Config
@@ -156,15 +155,15 @@ def write_hooks(workdir: Path, config_path: Path, front: str) -> dict[str, str]:
     import shlex
     folder = workdir / HOOK_DIR
     folder.mkdir(parents=True, exist_ok=True)
-    package_root = str(Path(__file__).resolve().parent.parent)
+    pythonpath = "" if proc.self_pythonpath() is None else \
+        f"PYTHONPATH={shlex.quote(proc.PACKAGE_ROOT)}${{PYTHONPATH:+:$PYTHONPATH}} "
     hooks = {}
     for event, name in (("UserPromptSubmit", "prompt"), ("Stop", "stop")):
-        argv = [sys.executable, "-m", "agent_hopper", "--config", str(Path(config_path).resolve()), "pair-hook",
+        argv = [*proc.self_command(), "--config", str(Path(config_path).resolve()), "pair-hook",
                 name, "--cwd", str(workdir.resolve()), "--front", front]
         path = folder / f"{name}.sh"
         path.write_text("#!/bin/sh\n"
-                        f"PYTHONPATH={shlex.quote(package_root)}${{PYTHONPATH:+:$PYTHONPATH}} "
-                        f"exec {' '.join(shlex.quote(a) for a in argv)}\n", encoding="utf-8")
+                        f"{pythonpath}exec {' '.join(shlex.quote(a) for a in argv)}\n", encoding="utf-8")
         path.chmod(0o755)
         hooks[event] = str(path)
     return hooks
@@ -172,14 +171,14 @@ def write_hooks(workdir: Path, config_path: Path, front: str) -> dict[str, str]:
 
 def server_spec(config_path: Path, workdir: Path, front: str, max_access: str | None = None,
                 statusline: bool = False) -> McpServer:
-    package_root = str(Path(__file__).resolve().parent.parent)
-    pythonpath = os.pathsep.join(p for p in (package_root, os.environ.get("PYTHONPATH")) if p)
+    command, *prefix = proc.self_command()
+    pythonpath = proc.self_pythonpath()
     return McpServer(
-        name=SERVER_NAME, command=sys.executable,
-        args=("-m", "agent_hopper", "--config", str(Path(config_path).resolve()), "mcp-pair",
+        name=SERVER_NAME, command=command,
+        args=(*prefix, "--config", str(Path(config_path).resolve()), "mcp-pair",
               "--cwd", str(Path(workdir).resolve()), "--front", front,
               *(("--max-access", max_access) if max_access else ()), *(("--statusline",) if statusline else ())),
-        env=(("PYTHONPATH", pythonpath),),
+        env=(("PYTHONPATH", pythonpath),) if pythonpath else (),
         tools=TOOLS + (("statusline",) if statusline else ()),
         tool_timeout_s=6 * 3600,
     )

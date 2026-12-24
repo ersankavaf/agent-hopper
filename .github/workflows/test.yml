@@ -33,3 +33,30 @@ jobs:
       - uses: astral-sh/ruff-action@v3
         with:
           args: check src tests
+
+  # Build the prebuilt agent-hopper and install it with install.sh, as users do.
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, container: "python:3.13-slim-bullseye" }
+          - { runner: macos-latest }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: ${{ !matrix.container }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - if: ${{ matrix.container }}
+        run: apt-get update -qq && apt-get install -y -qq binutils curl
+      - run: python -m pip install pyinstaller
+      - run: python packaging/build.py
+      - name: Install with install.sh
+        run: |
+          cd dist && (sha256sum *.tar.gz 2>/dev/null || shasum -a 256 *.tar.gz) > SHA256SUMS && cd ..
+          AGENT_HOPPER_BASE_URL="file://$PWD/dist" sh install.sh
+          "$HOME/.local/bin/agent-hopper" --version
+          "$HOME/.local/bin/agent-hopper" providers

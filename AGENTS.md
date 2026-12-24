@@ -22,6 +22,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -t .   # all tests, ~15 s
 PYTHONPATH=src python3 -m unittest tests.test_pair          # one module
 uvx ruff check src tests                                     # lint (rules in pyproject.toml)
 uvx ruff check src tests --fix                               # safe autofixes
+uvx --python 3.13 --from pyinstaller python packaging/build.py  # prebuilt executable in dist/
 PYTHONPATH=src python3 -m agent_hopper --help                # run from the checkout
 ```
 
@@ -46,12 +47,14 @@ src/agent_hopper/
   reception.py      the receptionist inside its own CLI (`mcp-receptionist`)
   delegate.py       the lead's `mcp-delegate` server for subtasks
   mcpserver.py      minimal stdio JSON-RPC MCP server shared by the three servers above
+  proc.py           subprocess runner (faked in tests) and how agent-hopper starts itself
   chat.py           agent-hopper's own plain chat (`agent-hopper chat`)
   sessions.py       what is remembered between sessions, per project (.agent-hopper/)
   status.py, live.py, display.py   status line, live views, everything printed to a terminal
 tests/              unittest; one test_*.py per module; fixtures/ holds recorded CLI output
 docs/DESIGN.md      design and research notes (Turkish); docs/PLUGINS.md: writing a provider
 examples/           pair.toml and team.toml
+packaging/          build.py: the prebuilt executable; install.sh (repo root) installs it
 ```
 
 ## Rules
@@ -59,6 +62,10 @@ examples/           pair.toml and team.toml
 - **Standard library only.** `dependencies = []` in pyproject.toml is deliberate: the tool must
   install anywhere with `uv tool install`. Ask before adding a dependency.
 - **Python 3.11+** (tomllib). CI runs the tests on Ubuntu and macOS.
+- **It also ships prebuilt** (PyInstaller, `packaging/build.py`), which `install.sh` installs.
+  So to start agent-hopper again (hooks, MCP servers, the status line), always use
+  `proc.self_command()` and `proc.self_pythonpath()`, never `sys.executable -m agent_hopper`.
+  A new module imported only by name must be listed for the build (`registry._BUILTINS` is).
 - **Provider-specific code stays in `providers/`.** The rest of the code talks to the `Provider`
   contract in `providers/base.py`. A new capability becomes a method or flag there with a safe
   default (see `supports_lead_cli`), so third-party plugins keep working.
@@ -119,7 +126,8 @@ examples/           pair.toml and team.toml
 - To release: rename `## Unreleased` to `## X.Y.Z` (and add a new empty `## Unreleased`), set
   `__version__ = "X.Y.Z"`, commit, then `git tag vX.Y.Z && git push origin main vX.Y.Z`. The
   release workflow checks that the tag, `__version__` and the changelog agree, runs the tests and
-  creates the GitHub release. Only release when the user asks.
+  builds the prebuilt executables for Linux and macOS, and creates the GitHub release with them and
+  their SHA256SUMS. Only release when the user asks.
 
 ## Docs and commits
 

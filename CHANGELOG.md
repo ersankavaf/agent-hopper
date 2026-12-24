@@ -20,5 +20,7 @@ First public release.
 - Team: a receptionist routes work to lead, mid and simple roles, with optional critics.
 - Quota handover to fallbacks, `agent-hopper -c` to continue, a live status line.
 - `agent-hopper configure`: guided setup.
+- Prebuilt for Linux and macOS (x86_64 and arm64), installed with one line by `install.sh`; no
+  Python needed.
 - Providers: Claude Code, Codex CLI, Qwen Code, Antigravity CLI, Muse Code, and a plugin
   interface for more.

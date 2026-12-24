@@ -44,12 +44,12 @@ macOS.
 
 ## Quick start
 
-You need Python 3.11+ and at least one provider CLI, installed and signed in (for a pair, two:
-such as Claude Code and Codex). agent-hopper uses their subscriptions; it never asks for a key.
+You need at least one AI CLI installed and signed in (for a pair, two: such as Claude Code and
+Codex CLI). agent-hopper uses their subscriptions; it never asks for a key.
 
 ```bash
-# 1. install (uv: https://docs.astral.sh/uv/ ; it fetches a suitable Python if needed)
-uv tool install git+https://github.com/<owner>/agent-hopper
+# 1. install (Linux and macOS; no Python, uv or sudo needed)
+curl -fsSL https://raw.githubusercontent.com/<owner>/agent-hopper/main/install.sh | sh
 
 # 2. in your project folder, answer a few questions; this writes agent-hopper.toml
 cd ~/my-project
@@ -60,10 +60,15 @@ agent-hopper          # opens the lead's own CLI (such as Claude Code)
 agent-hopper -c       # later: continue where you left off
 ```
 
-Update with `uv tool upgrade agent-hopper`; `agent-hopper --version` shows which version you
-have. To stay on one release, install its tag: `uv tool install git+https://github.com/<owner>/agent-hopper@v0.1.0`.
-What changed in each release is in [CHANGELOG.md](CHANGELOG.md). `pipx install git+https://...`
-works too.
+The installer downloads the prebuilt agent-hopper for your machine from the latest release,
+checks it against the release's checksums, and installs it for your user only
+(`~/.local/share/agent-hopper`, with the command in `~/.local/bin`). It works with `curl` or
+`wget`, whichever you have. Run the same line again to update; `agent-hopper --version` shows what
+you have. To stay on one release: `curl -fsSL .../install.sh | AGENT_HOPPER_VERSION=0.1.0 sh`. To
+remove it, delete those two paths. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
+
+With Python 3.11+ you can also install it as a Python tool:
+`uv tool install git+https://github.com/<owner>/agent-hopper` (or `pipx install ...`).
 
 `agent-hopper configure` asks which setup you want (pair or team), which subscription and model
 each member uses, how hard they think, and what they may do in your project. Its defaults come from
