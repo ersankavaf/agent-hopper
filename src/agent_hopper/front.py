@@ -9,7 +9,11 @@ background:
   the partner (UserPromptSubmit), which starts researching it on its own at
   once; the lead's reply is recorded when it finishes (Stop), so the partner
   can catch up on what it did not take part in. A message that starts with
-  "solo:" stays with the lead.
+  "solo:" stays with the lead. With `partner_when = "auto"` the message is only
+  recorded: the lead decides whether its partner joins and calls partner_start
+  itself ("pair:" sends a message to both all the same).
+- when a turn changed files, the Stop hook runs the role's `checks`; a failing
+  one sends the lead back to work once.
 - an MCP server (`agent-hopper mcp-pair`) gives the lead its partner as tools:
     partner_proposal  wait for and read the partner's independent proposal
     partner_discuss   send it the lead's proposal or critique; get its reply
@@ -30,6 +34,7 @@ The hooks, the server and the chat share the role's pair folder (pair.pair_dir:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import threading
@@ -38,17 +43,21 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import checks as checks_mod
 from . import config as config_mod
 from . import mcpserver, orchestrator, proc
 from . import run as run_mod
 from . import status as status_mod
 from .config import AgentSpec, Config
-from .pair import PROPOSE, RESULT_REVIEW, Member, Pair, split_meta
+from .handover import Activity, Handoff, git_state
+from .pair import PROPOSE, RESULT_REVIEW, WHEN_PARTNER, Member, Pair, split_meta
 from .run import McpServer
 
 SERVER_NAME = "agent_hopper_pair"
 TOOLS = ("partner_proposal", "partner_discuss", "partner_check", "partner_start", "partner_note", "quota")
 SOLO_PREFIX = "solo:"
+PAIR_PREFIX = "pair:"
+CHECK_BUDGET = 540.0  # seconds for all checks in the Stop hook; both CLIs stop a hook after 600
 HOOK_DIR = Path(".agent-hopper") / "pair" / "hooks"  # the lead's; see hook_dir() for any role
 INBOX = Path(".agent-hopper") / "pair" / "inbox"  # the lead's; see inbox_dir()
 WAIT_LIMIT = 3600.0
@@ -89,8 +98,11 @@ left for the user to choose, do it yourself, now. Otherwise ask the user first.
 6. After the work, call `partner_check` with a report your partner can verify: what you changed, the commands you \
 ran with the key lines of their output, the files the work produced (videos, logs, metrics) with their paths, and \
 the risky parts. Your partner checks the result itself and gives its own reading of the results. Fix the real \
-problems it finds. Look at the results yourself too, then tell the user both readings: what the results show, \
+problems it finds; when it is wrong, leave the work as it is and answer with your evidence (partner_discuss). Look at the results yourself too, then tell the user both readings: what the results show, \
 where you differ, and what to do next.
+
+A finding, yours or your partner's, counts when a command, a test or the code shows it. agent-hopper runs the \
+project's own checks, if the setup names any, and tells you when one fails.
 
 Small talk and plain questions: just answer; you may skip the partner tools. A message that starts with "solo:" is \
 for you alone: do not use the partner tools for it.
@@ -101,12 +113,21 @@ START_HOOK = ("Every message the user sends here also goes to your partner autom
               "on its own while you do. A note on the message tells you so.")
 START_TOOL = ("When the user sends a request (not small talk, not \"solo:\"), first call `partner_start` with the "
               "user's message, word for word, so your partner researches it on its own while you do.")
+START_AUTO = ("Your partner does not get the user's messages on its own: you decide, for each message, how much of it "
+              "the message needs.\n\n" + WHEN_PARTNER + "\n\nFor \"discuss\", call `partner_start` before you form or "
+              "write down a proposal, then go through steps 2 to 6. For \"check\", skip steps 2 and 3, do the work and "
+              "go on with step 6. For \"alone\", skip steps 2, 3 and 6. Move up when the work turns out harder than it "
+              "looked, or after two failed attempts at the same problem. When you do work, tell the user in one short "
+              "line which one you chose and why. A message that starts with \"pair:\" went to your partner already: "
+              "treat it as \"discuss\".")
 NOTE_RULE = (" Whenever you answer without your partner (solo, or while it is unavailable), call `partner_note` "
              "at the end with a short summary of what was asked and what you did, so it can catch up later.")
 
 HOOK_CONTEXT = ("agent-hopper: your partner {partner} got this message too and is researching it on its own now. "
                 "Do your own research, then call partner_proposal to read its view (you may skip that for small "
                 "talk or a plain question).")
+AUTO_CONTEXT = ("agent-hopper: your partner {partner} has not seen this message. Decide how much of it this needs: "
+                "alone, check (partner_check after the work) or discuss (partner_start now, before your own proposal).")
 SOLO_CONTEXT = "agent-hopper: the user sent this to you alone (\"solo:\"). Do not use the partner tools for it."
 
 FRONT_PROPOSE = PROPOSE.replace("# Step 1 of 3: think on your own", "# Think it through on your own").replace(
@@ -128,14 +149,14 @@ FRONT_CHECK = RESULT_REVIEW.split("Reply with JSON only")[0].replace(
     "Your partner has done the work", "{front} has done the work") + """Then reply in two parts:
 
 ## Verdict
-"approve", or "revise" with a numbered list of specific, real problems with the result.
+"approve", or "revise" with a numbered list of specific, real problems with the result, each with how to see it.
 
 ## My reading of the results
 What the results show, with the numbers that matter; what worked, what did not, anything surprising; and what you \
 think should be done next. Check things yourself where it helps (run the tests, inspect a video, compute a metric), \
 but do not change the project's files: put anything you make for checking in a temporary folder outside the project.
 
-# The task
+{context}# The task
 
 {task}
 
@@ -209,8 +230,9 @@ def server_spec(config_path: Path, workdir: Path, front: str, max_access: str | 
 
 def instructions(pair: Pair, front: Member, *, hooks: bool, catch_up: str = "") -> str:
     partner = pair.other(front)
+    auto = pair.lead.partner_when == "auto"
     text = LEAD_INSTRUCTIONS.format(title=title(pair.cfg, pair.role), partner=partner.name, server=SERVER_NAME,
-                                    start_rule=START_HOOK if hooks else START_TOOL,
+                                    start_rule=START_AUTO if auto else START_HOOK if hooks else START_TOOL,
                                     note_rule="" if hooks else NOTE_RULE)
     from . import delegate as delegate_mod
     if delegate_mod.delegate_roles(pair.cfg, pair.role):  # the role also hands subtasks on
@@ -218,6 +240,10 @@ def instructions(pair: Pair, front: Member, *, hooks: bool, catch_up: str = "") 
     if catch_up:
         text += ("\n\n# What happened while you were away\n\nYou were out of quota for a while, and the user "
                  "worked with your partner. Check the current files before you rely on this.\n\n" + catch_up)
+        # Its partner may have been cut off mid-work, before it could say where it stood.
+        if now := Handoff("", "", pair.a.chain.primary, None, "", None, Activity(),
+                          **git_state(pair.opts.workdir)).recorded():
+            text += "\n\n" + now
     return text
 
 
@@ -230,7 +256,11 @@ def on_prompt(pair: Pair, front_key: str, payload: dict[str, Any]) -> dict[str, 
     front = pair.member(front_key)
     prompt = str(payload.get("prompt") or "").strip()
     solo = prompt.lower().startswith(SOLO_PREFIX)
-    n = pair.store.new_turn({"user": prompt, "answer": "", "front": front.name, "solo": solo})
+    auto = pair.lead.partner_when == "auto" and not prompt.lower().startswith(PAIR_PREFIX)
+    n = pair.store.new_turn({"user": prompt, "answer": "", "front": front.name, "solo": solo,
+                             **({"asked": False} if auto else {})})
+    if pair.lead.checks:
+        _save_checks(pair, start=checks_mod.fingerprint(pair.opts.workdir))
     pair.reload()
     if isinstance(payload.get("session_id"), str) and payload["session_id"]:
         front.session = payload["session_id"]
@@ -240,6 +270,8 @@ def on_prompt(pair: Pair, front_key: str, payload: dict[str, Any]) -> dict[str, 
         return _context(SOLO_CONTEXT)
     if not prompt:
         return {}
+    if auto:
+        return _context(AUTO_CONTEXT.format(partner=pair.other(front).name))
     inbox = inbox_dir(pair.opts.workdir, pair.role)
     inbox.mkdir(parents=True, exist_ok=True)
     tmp = inbox / f".{n}.tmp"
@@ -254,7 +286,53 @@ def on_stop(pair: Pair, payload: dict[str, Any]) -> dict[str, Any]:
     turns = pair.store.turns()
     if isinstance(text, str) and text.strip() and turns:
         pair.store.update_turn(turns[-1]["n"], answer=text.strip()[:6000])
-    return {}
+    return _check_turn(pair, again=bool(payload.get("stop_hook_active")))
+
+
+def _checks_path(pair: Pair) -> Path:
+    from .pair import pair_dir
+    return pair_dir(pair.opts.workdir, pair.role) / "checks.json"
+
+
+def _load_checks(pair: Pair) -> dict[str, Any]:
+    try:
+        data = json.loads(_checks_path(pair).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_checks(pair: Pair, **fields: Any) -> None:
+    with pair.store.lock():
+        path = _checks_path(pair)
+        tmp = path.with_name(f".checks.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({**_load_checks(pair), **fields}), encoding="utf-8")
+        os.replace(tmp, path)
+
+
+def _check_turn(pair: Pair, *, again: bool) -> dict[str, Any]:
+    """Run the role's checks when this turn changed files. A failing one keeps
+    the lead working, once per message; after that the user is told."""
+    commands, workdir = pair.lead.checks, pair.opts.workdir
+    if not commands or pair.lead.access == "read-only":
+        return {}
+    now, known = checks_mod.fingerprint(workdir), _load_checks(pair)
+    if now is None or now in (known.get("start"), known.get("passed")):
+        return {}  # no git to tell, nothing changed, or this very state passed already
+    results = checks_mod.run_checks(commands, workdir, total=CHECK_BUDGET)
+    summary = checks_mod.summary(results)
+    if turns := pair.store.turns():
+        pair.store.update_turn(turns[-1]["n"], checks=summary)
+    if not any(c.failed for c in results):
+        if all(c.code == 0 for c in results):
+            _save_checks(pair, passed=checks_mod.fingerprint(workdir))
+            return {}
+        return {"systemMessage": f"agent-hopper: {summary}"}
+    if again:
+        return {"systemMessage": f"agent-hopper: checks still fail: {summary}"}
+    return {"decision": "block", "reason":
+            checks_mod.report(results) + "\nFix what your work broke, then finish. If a check failed before your "
+            "work too and has nothing to do with it, leave it and tell the user, with the evidence."}
 
 
 def _context(text: str) -> dict[str, Any]:
@@ -276,6 +354,9 @@ class Desk:
         self.front_key = front_key
         self.lock = threading.Lock()  # the partner has one session: one step at a time
         self.proposals: dict[int, dict[str, Any]] = {}
+        self.verdict = ""  # what the partner's last check said, in a session of its own
+        self.verdict_turn = 0
+        self.verdict_told = True  # whether the session it discusses in knows it
         self.cond = threading.Condition()
         self.job: status_mod.Job | None = None
         self.inbox_lock = threading.Lock()
@@ -299,9 +380,10 @@ class Desk:
                 self.job.update(agent=spec.describe(), step=text)
 
     def _run(self, what: str, prompt: str, *, access: str = "read-only", turn: int | None = None,
-             task: str = "") -> tuple[bool, str]:
-        """One step of the partner in its own session. turn: the turn this
-        step starts; the partner is first told what it missed before it."""
+             task: str = "", own_session: bool = False) -> tuple[bool, str]:
+        """One step of the partner in its session. turn: the turn this
+        step starts; the partner is first told what it missed before it.
+        own_session: a new session for this step only."""
         with self.lock:
             self.pair.reload()
             partner = self.partner
@@ -312,9 +394,11 @@ class Desk:
             fresh = self.pair.context(partner, earlier, fresh=True) if turn is not None else ""
             self.job = status_mod.JobBoard(self.opts.workdir).start("partner", f"{what}: {task or prompt}"[:200])
             self.step = what
-            ok = self.pair.ask(partner, context + prompt, fresh_prompt=fresh + prompt, access=access,
+            asked = dataclasses.replace(partner, session=None) if own_session else partner
+            ok = self.pair.ask(asked, context + prompt, fresh_prompt=fresh + prompt, access=access,
                                system=PARTNER_SYSTEM.format(title=title(self.cfg, self.pair.role),
                                                             me=partner.name, front=self.front.name))
+            partner.out = asked.out
             self.job.finish("done" if ok else ("quota" if partner.out == "out of quota" else "failed"))
             self.job = None
             if ok:
@@ -365,7 +449,10 @@ class Desk:
             if not self.proposals:
                 return False, ("Your partner has not been asked about anything yet. Call partner_start with the "
                                "user's message.")
-            n = max(self.proposals)
+            n, turns = max(self.proposals), self.pair.store.turns()
+            if turns and turns[-1].get("asked") is False:
+                return False, ("Your partner has not been asked about the user's latest message. If you want its "
+                               "proposal, call partner_start first.")
             deadline, last = time.monotonic() + WAIT_LIMIT, ""
             while self.proposals[n].get("pending"):
                 if time.monotonic() > deadline:
@@ -381,7 +468,15 @@ class Desk:
         message = str(args.get("message") or "").strip()
         if not message:
             return False, "message must not be empty"
-        n = self.pair.store.new_turn({"user": message, "answer": "", "front": self.front.name})
+        turns = self.pair.store.turns()
+        last = turns[-1] if turns else {}
+        if last.get("solo"):
+            return False, "The user sent this message to you alone (\"solo:\"). Handle it without your partner."
+        if last.get("asked") is False:  # the hook recorded it: pass it on in the user's own words
+            n, message = last["n"], last["user"]
+            self.pair.store.update_turn(n, asked=True)
+        else:
+            n = self.pair.store.new_turn({"user": message, "answer": "", "front": self.front.name})
         self.pair.reload()
         front = self.front
         front.seen = n
@@ -416,21 +511,50 @@ class Desk:
         if not text:
             return False, "text must not be empty"
         self._note(text)
-        return self._with_progress(progress, self._run, "discussing",
-                                   FRONT_DISCUSS.format(front=self.front.name, text=text))
+        prompt = FRONT_DISCUSS.format(front=self.front.name, text=text)
+        last = (self.pair.store.turns() or [{}])[-1]
+        turn = None
+        if last.get("asked") is False:  # the partner has not seen this message, nor maybe the ones before it
+            turn = last["n"]
+            prompt = f"# The user's message to {self.front.name}\n\n{last['user'][:3000]}\n\n# From {self.front.name}\n\n{prompt}"
+        told = self.verdict_told
+        if not told:
+            prompt = f"You checked the result of the work in a separate session and said:\n\n---\n{self.verdict}\n---" \
+                     f"\n\n{prompt}"
+        ok, reply = self._with_progress(progress, self._run, "discussing", prompt, turn=turn)
+        self.verdict_told = told or ok
+        return ok, reply
 
     def t_check(self, args: dict[str, Any], progress: mcpserver.Progress) -> tuple[bool, str]:
-        report = str(args.get("report") or "").strip()
+        report = str(args.get("report") or args.get("message") or "").strip()  # as in t_discuss
         if not report:
             return False, "report must not be empty"
         turns = self.pair.store.turns()
         task = str(args.get("task") or (turns[-1]["user"] if turns else "")).strip()
         self._note(f"Work report: {report}")
         access = config_mod.effective_access(self.pair.lead.access, self.opts.access)
-        return self._with_progress(progress, self._run, "checking the result",
-                                   FRONT_CHECK.format(front=self.front.name, task=task or "(see the conversation)",
-                                                      report=report),
-                                   access=access)
+        evidence = ""
+        if self.pair.lead.checks and access != "read-only":
+            progress("running the project's checks")
+            results = checks_mod.run_checks(self.pair.lead.checks, self.opts.workdir)
+            if all(c.code == 0 for c in results):
+                _save_checks(self.pair, passed=checks_mod.fingerprint(self.opts.workdir))
+            evidence = checks_mod.report(results) + "\n"
+            report += "\n\n" + evidence
+        # A new session: where it helped to make the plan, it would tend to defend it.
+        context = self.pair.context(self.partner, turns[:-1], fresh=True)
+        if self.verdict and turns and self.verdict_turn == turns[-1]["n"]:
+            context += (f"# Your last check of this work\n\n{self.verdict}\n\nSee whether those problems are gone. "
+                        "If your partner shows that one was wrong, drop it.\n\n")
+        ok, text = self._with_progress(progress, self._run, "checking the result",
+                                       FRONT_CHECK.format(front=self.front.name, context=context,
+                                                          task=task or "(see the conversation)", report=report),
+                                       access=access, own_session=True)
+        if ok:
+            self.verdict, self.verdict_told = text[:6000], False
+            self.verdict_turn = turns[-1]["n"] if turns else 0
+            self._note(f"{self.partner.name} checked the work: {text}")
+        return ok, evidence + text  # the lead may not be allowed to run the tests itself
 
     def t_note(self, args: dict[str, Any], progress: mcpserver.Progress) -> tuple[bool, str]:
         text = str(args.get("text") or "").strip()
@@ -498,7 +622,8 @@ def tool_definitions(partner: str) -> list[dict[str, Any]]:
               "task": {**text, "description": "what the user asked for (default: their latest message)"}},
              ["report"]),
         tool("partner_start", f"Ask {partner} to research a message on its own now, when it did not get it "
-                              "automatically. Then do your own research and call partner_proposal.",
+                              "automatically. Call it before you form your own proposal; then do your own research and "
+                              "call partner_proposal.",
              {"message": {**text, "description": "the user's message, word for word"}}, ["message"]),
         tool("partner_note", f"Leave {partner} a note about what you did without it; it reads it when it next "
                              "takes part.", {"text": text}, ["text"]),

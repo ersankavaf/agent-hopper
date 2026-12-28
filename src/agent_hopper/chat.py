@@ -68,6 +68,7 @@ HELP = """Talk to the receptionist; it answers or hands work to the team.
   /access <level>  ceiling for this chat: read-only, workspace-write, full (/access default: from config)
   /details         the last pair's whole discussion
   /solo <message>  send this message only to the pair's chair: no discussion, no review
+  /pair <message>  have both members think this message through (partner_when = "auto" leaves that to the chair)
   /clear           start a fresh conversation
   /help            this help
   /exit            leave (or Ctrl+D)
@@ -309,14 +310,14 @@ class Chat:
             self._quota()
         elif cmd == "/details":
             self._details()
-        elif cmd == "/solo":
+        elif cmd in ("/solo", "/pair"):
             target = self.state.forced_role or self.front
             if not self._pair(target):
                 self._notice(f"{target or 'the receptionist'} is not a pair: messages already go to one agent")
             elif not arg:
-                self._notice("usage: /solo <message>")
+                self._notice(f"usage: {cmd} <message>")
             else:
-                self._pair_turn(arg, user=line, solo=True, role=target)
+                self._pair_turn(arg, user=line, solo=cmd == "/solo", together=cmd == "/pair", role=target)
         elif cmd == "/role":
             if arg in ("", "auto"):
                 self.state.forced_role = None
@@ -419,14 +420,15 @@ class Chat:
             self._say(display.markdown(text, self.out))
         self._say("")
 
-    def _pair_turn(self, message: str, *, user: str, solo: bool = False, role: str | None = None) -> None:
+    def _pair_turn(self, message: str, *, user: str, solo: bool = False, together: bool = False,
+                   role: str | None = None) -> None:
         role = role or self.front
         pair = self._pair(role)
         opts = orchestrator.RunOptions(**{**self.opts.__dict__, "access": self.state.access})
         pair.opts = opts
         self.last_pair = pair
         try:
-            result = pair.solo(message) if solo else pair.turn(message)
+            result = (pair.solo if solo else pair.turn if together else pair.run)(message)
         except KeyboardInterrupt:
             self._notice("stopped the pair")
             self._remember(f"user: {user}\n{role} pair: stopped by the user")

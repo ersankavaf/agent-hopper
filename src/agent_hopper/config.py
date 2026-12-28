@@ -30,6 +30,10 @@ Example (see `agent-hopper configure` to generate one):
     # together and agree on what to do (see pair.py). The partner also reviews
     # the work the pair implements.
     partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+    partner_when = "auto"   # the lead decides per request; "always" (default): every request
+
+    # Commands agent-hopper runs itself after the role's work (see checks.py).
+    checks = ["python3 -m unittest", "ruff check src"]
 
 Roles can have any name. A role says what it is for (`does`), may hand
 subtasks to the roles in `delegates_to`, and any role but the receptionist
@@ -67,6 +71,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .checks import split_command
+
 CONFIG_VERSION = 1
 FILE_NAME = "agent-hopper.toml"
 USER_CONFIG = Path.home() / ".config" / "agent-hopper" / "config.toml"
@@ -83,6 +89,7 @@ RECEPTIONIST = "receptionist"  # the one role that routes instead of working
 LEAD_DELEGATES = ("mid", "simple")  # who `lead` delegates to when it does not say
 ROLE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 ACCESS_LEVELS = ("read-only", "workspace-write", "full")  # least to most; same as run.ACCESS_LEVELS
+PARTNER_WHEN = ("always", "auto")
 DEFAULT_ACCESS = "workspace-write"
 
 
@@ -136,6 +143,8 @@ class RoleConfig:
     partner: AgentSpec | None = None  # a second agent the role thinks with (pair.py)
     partner_fallbacks: list[AgentSpec] = field(default_factory=list)  # who stands in for the partner
     does: str | None = None  # what the role is for; built-in roles have a default (ROLES)
+    partner_when: str = "always"  # "always": the partner gets every request; "auto": the role decides per request
+    checks: list[str] = field(default_factory=list)  # commands agent-hopper runs after the work (checks.py)
     delegates_to: list[str] | None = None  # roles it may hand subtasks to; None: the default
 
     @property
@@ -275,7 +284,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
         if not isinstance(raw, dict):
             raise ConfigError(f"{where}: expected a table")
         allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds", "access", "partner",
-                   "partner_fallbacks", "does", "delegates_to"}
+                   "partner_fallbacks", "partner_when", "checks", "does", "delegates_to"}
         extra = set(raw) - allowed
         if extra:
             raise ConfigError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
@@ -306,6 +315,21 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
         if partner_fb_raw and not partner:
             raise ConfigError(f"{where}.partner_fallbacks: there is no partner to stand in for")
         partner_fallbacks = [_agent(fb, f"{where}.partner_fallbacks[{i}]") for i, fb in enumerate(partner_fb_raw)]
+        when = raw.get("partner_when", "always")
+        if when not in PARTNER_WHEN:
+            raise ConfigError(f"{where}.partner_when: expected one of {', '.join(PARTNER_WHEN)}, got {when!r}")
+        if "partner_when" in raw and not partner:
+            raise ConfigError(f"{where}.partner_when: this role has no partner")
+        checks = raw.get("checks", [])
+        if not (isinstance(checks, list) and all(isinstance(c, str) for c in checks)):
+            raise ConfigError(f"{where}.checks: expected a list of commands")
+        if checks and routes:
+            raise ConfigError(f"{where}.checks: the receptionist does no work to check")
+        for i, command in enumerate(checks):
+            try:
+                split_command(command)
+            except ValueError as exc:
+                raise ConfigError(f"{where}.checks[{i}]: {exc}") from None
         does = raw.get("does")
         if does is not None and (not isinstance(does, str) or not does.strip()):
             raise ConfigError(f"{where}.does: expected a short sentence")
@@ -316,8 +340,8 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
             if routes:
                 raise ConfigError(f"{where}.delegates_to: the receptionist routes every request already")
         roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access, partner, partner_fallbacks,
-                                 does.strip() if does else None, list(delegates_to) if delegates_to is not None
-                                 else None)
+                                 does.strip() if does else None, partner_when=when, checks=list(checks),
+                                 delegates_to=list(delegates_to) if delegates_to is not None else None)
     # Built-in roles first in their usual order, then the others as written.
     roles = {**{n: roles[n] for n in ROLES if n in roles}, **{n: r for n, r in roles.items() if n not in ROLES}}
 
@@ -541,8 +565,10 @@ def render(config: Config) -> str:
     for role in config.roles.values():
         about = role.about
         if role.partner:
-            about = (about + "; " if about else "") + ("a pair of two models: both think every request "
-                                                       "through, the first does the work, its partner checks it")
+            about = (about + "; " if about else "") + (
+                "a pair of two models: the first decides which requests its partner joins"
+                if role.partner_when == "auto" else
+                "a pair of two models: both think every request through, the first does the work, its partner checks it")
         if about:
             out.append(f"# {role.name}: {about}")
         out.append(f"[roles.{role.name}]")
@@ -559,12 +585,16 @@ def render(config: Config) -> str:
             out.append(f"partner = {role.partner.to_toml_inline()}")
         if role.partner_fallbacks:
             out.append("partner_fallbacks = [" + ", ".join(fb.to_toml_inline() for fb in role.partner_fallbacks) + "]")
+        if role.partner and role.partner_when != "always":
+            out.append(f"partner_when = {_q(role.partner_when)}")
         if role.critic:
             out.append(f"critic = {role.critic.to_toml_inline()}")
         if role.critic or role.partner:
             out.append(f"critic_rounds = {role.critic_rounds}")
         if role.access:
             out.append(f"access = {_q(role.access)}")
+        if role.checks:
+            out.append("checks = [" + ", ".join(_q(c) for c in role.checks) + "]")
         if role.delegates_to is not None:
             out.append("delegates_to = [" + ", ".join(_q(r) for r in role.delegates_to) + "]")
         out.append("")

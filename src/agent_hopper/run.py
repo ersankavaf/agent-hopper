@@ -122,7 +122,10 @@ LineParser = Callable[[dict[str, Any], RunState], list[AgentEvent]]
 
 def shorten(text: str, limit: int = 2000) -> str:
     text = text or ""
-    return text if len(text) <= limit else text[:limit] + f"... [{len(text) - limit} more chars]"
+    if len(text) <= limit:
+        return text
+    half = limit // 2  # both ends: a command's outcome (a test summary, an error) is at the end
+    return f"{text[:half]}\n... [{len(text) - limit} chars left out] ...\n{text[-half:]}"
 
 
 class JsonlAgentRun:

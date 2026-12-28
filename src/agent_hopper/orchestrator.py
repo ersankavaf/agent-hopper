@@ -66,11 +66,12 @@ def prepare_role(cfg: Config, role_name: str, opts: RunOptions) -> RoleConfig:
 def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Provider], opts: RunOptions,
              on_event: EventHook, on_notice: Notice, prompt: str | None = None,
              resume: Resume | str | None = None,
-             critic_resume: str | None = None,
-             critic_prompt: str | None = None) -> tuple[RoleConfig, ReviewedResult]:
+             critic_prompt: str | None = None, fresh_prompt: str | None = None,
+             review: Callable[..., bool] | None = None) -> tuple[RoleConfig, ReviewedResult]:
     """Run `task` with the role's chain. `prompt` is what the first agent gets
     (default: the task); `resume` continues a session: (agent, session id) or
-    the primary agent's session id."""
+    the primary agent's session id. `review` decides after the work whether the
+    critic looks at it (default: it does, unless opts.review is off)."""
     role = prepare_role(cfg, role_name, opts)
     job = status_mod.JobBoard(opts.workdir).start(role_name, task) if opts.track else None
     on_session = None
@@ -94,7 +95,7 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
     access = config_mod.effective_access(role.access, opts.access)
     on_notice(f"{role.name} access: {access}" + (" (from the config)" if role.access and access == role.access
                                                   else ""))
-    if role.critic and opts.review:
+    if role.critic and opts.review and review is None:
         on_notice(f"{role.name} work will be reviewed by {role.critic.describe()} "
                   f"(up to {role.critic_rounds} round(s))")
     runner = ReviewedRunner(role, cfg.handover, providers, workdir=opts.workdir, access=access,
@@ -102,8 +103,8 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
                             mcp_servers=servers, on_event=on_event, on_notice=on_notice,
                             on_session=on_session)
     try:
-        reviewed = runner.run(task, prompt=prompt, resume=resume, review=opts.review,
-                              critic_resume=critic_resume, critic_prompt=critic_prompt)
+        reviewed = runner.run(task, prompt=prompt, resume=resume, review=(review or True) if opts.review else False,
+                              critic_prompt=critic_prompt, fresh_prompt=fresh_prompt)
     except BaseException:
         if job is not None:
             job.finish("stopped")
@@ -151,7 +152,7 @@ def status_line(role: RoleConfig, reviewed: ReviewedResult, opts: RunOptions) ->
     handoffs = reviewed.handoffs
     return (f"{status}; agents used: {', '.join(agents_used(reviewed)) or 'none'}"
             + (f"; {len(handoffs)} handover(s)" if handoffs else "")
-            + (f"; {reviewed.summary()}" if role.critic and opts.review else ""))
+            + (f"; {reviewed.summary()}" if (role.critic and opts.review) or reviewed.checks else ""))
 
 
 def last_session(reviewed: ReviewedResult) -> Resume | None:

@@ -48,6 +48,7 @@ src/agent_hopper/
   handover.py       stops a run when quota runs low and hands the work to a fallback
   orchestrator.py   runs one configured role (handover + optional critic)
   review.py         actor-critic loop
+  checks.py         runs the project's own checks (tests, linters) after a role's work
   pair.py           the lead pair: propose, review, agree, implement, read results
   front.py          the pair inside the lead's own CLI: hooks + the `mcp-pair` MCP server
   reception.py      the receptionist inside its own CLI (`mcp-receptionist`)

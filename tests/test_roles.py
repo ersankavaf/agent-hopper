@@ -122,7 +122,7 @@ class DelegationTests(unittest.TestCase):
         cfg = parse(CUSTOM.replace('[roles.video]\ndoes = "ffmpeg jobs"\nprovider = "a"\n',
                                    '[roles.video]\ndoes = "ffmpeg jobs"\nprovider = "a"\npartner = { provider = "b" }\n'))
         with tempfile.TemporaryDirectory() as d, mock.patch.object(pair, "Pair") as fake_pair:
-            fake_pair.return_value.turn.return_value = pair.TurnResult(answer="cut it", members=["a", "b"])
+            fake_pair.return_value.run.return_value = pair.TurnResult(answer="cut it", members=["a", "b"])
             ok, text = delegate.make_subtask_runner(cfg, Path(d), None)("video", "cut the clip")
         self.assertTrue(ok)
         self.assertEqual(fake_pair.call_args.kwargs["role"], "video")
@@ -211,6 +211,7 @@ class CustomWizardTests(unittest.TestCase):
             "architect", "designs things", "strong", "", "", "",   # name, does, strength, provider/model/effort
             "y", "", "", "",                                        # pair: partner beta big high
             "", "",                                                 # no fallbacks (lead, partner)
+            "auto",                                                 # when the partner joins
             "",                                                     # access
             "y",                                                    # another role
             "video", "ffmpeg jobs", "light", "", "", "",

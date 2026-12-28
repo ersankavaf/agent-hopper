@@ -29,6 +29,9 @@ partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
 # still has quota carries on alone.
 # fallbacks = [{ provider = "antigravity", model = "gemini-helium-high" }]           # for the lead
 # partner_fallbacks = [{ provider = "antigravity", model = "gemini-helium-high" }]   # for the partner
+# partner_when = "auto"      # the lead decides per message: alone, partner checks, or both think it
+                             # through; "always" (the default) sends every message to both
+# checks = ["python3 -m unittest"]   # your tests: agent-hopper runs them itself after the work
 critic_rounds = 2            # how many times the partner may send the work back
 # access = "full"            # let the implementation run commands (tests, scripts); without it
                              # Claude edits files but runs no shell (Codex runs it sandboxed)

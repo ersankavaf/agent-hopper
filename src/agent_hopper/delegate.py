@@ -202,10 +202,10 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
                 f" (agent: {', '.join(used) or 'none'}; log: {log_path})")
         if reviewed.handoffs:
             head += f"\nIt was handed over {len(reviewed.handoffs)} time(s) because of quota."
-        if rc.critic:
+        if rc.critic or reviewed.checks:
             head += f"\nReview: {reviewed.summary()}."
             if reviewed.approved is False:
-                head += "\nUnresolved issues:\n" + "\n".join(f"- {i}" for i in reviewed.reviews[-1].issues)
+                head += "\nUnresolved issues:\n" + "\n".join(f"- {i}" for i in reviewed.open_issues)
         if chain.out_of_quota:
             head += "\nEvery agent for this role is out of quota. Do the subtask yourself or try later."
         body = chain.final_text or (chain.final.error if chain.final and chain.final.error else "(no output)")
@@ -224,7 +224,7 @@ def _pair_subtask(cfg: config_mod.Config, role: str, task: str, workdir: Path,
     providers = orchestrator.load_providers(cfg, lambda text: None)
     job = status_mod.JobBoard(workdir).start(role, task, parent=os.environ.get(PARENT_JOB_ENV))
     try:
-        result = pair_mod.Pair(cfg, providers, opts, role=role).turn(task)
+        result = pair_mod.Pair(cfg, providers, opts, role=role).run(task)
     except BaseException:
         job.finish("stopped")
         raise

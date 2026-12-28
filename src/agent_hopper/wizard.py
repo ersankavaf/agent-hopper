@@ -298,6 +298,17 @@ def pick_fallbacks(ask: Ask, say: Say, providers: dict[str, Provider],
             return picked
 
 
+PARTNER_WHEN_HELP = [
+    ("always", "every request goes to both: the most second opinions, the most quota"),
+    ("auto", "the lead decides: small jobs alone, risky ones checked, hard ones thought through together"),
+]
+
+
+def _ask_when(ask: Ask, say: Say, name: str, old: RoleConfig | None) -> str:
+    return choose(ask, say, f"\nWhen should {name}'s partner join?", PARTNER_WHEN_HELP,
+                  old.partner_when if old else "always")
+
+
 def _partner_default(others: dict[str, Provider], providers: dict[str, Provider],
                      quota: dict[str, QuotaReport | None] | None) -> str:
     """Another subscription with quota; else any with quota (same provider as
@@ -350,6 +361,8 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
                                        current=old_lead.partner_fallbacks if old_lead else None,
                                        avoid=(partner.provider, chair.provider))
 
+    when = _ask_when(ask, say, "the lead", old_lead)
+
     access = choose(ask, say, "\nWhat may they do in your project?",
                     [(a, ACCESS_HELP[a]) for a in ACCESS_LEVELS],
                     (old_lead.access if old_lead and old_lead.access else "workspace-write"))
@@ -365,7 +378,8 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
     return Config(providers={n: (current.providers.get(n) if current and n in current.providers else None)
                              or ProviderSettings() for n in used},
                   roles={"lead": RoleConfig("lead", chair, lead_fallbacks, None, int(rounds), access, partner,
-                                            partner_fallbacks)},
+                                            partner_fallbacks, partner_when=when,
+                                            checks=list(old_lead.checks) if old_lead else [])},
                   handover=handover)
 
 
@@ -398,7 +412,7 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
     primary = _pick_agent(ask, say, providers, name, old.primary if old else None, quota=quota, lead=True, tier=tier)
     paired = yes(ask(f"\nShould {name} work as a pair, with a partner from another subscription that thinks "
                      f"along and checks the result? (y/n)", "y" if old and old.partner else "n"))
-    partner, partner_fallbacks = None, []
+    partner, partner_fallbacks, when = None, [], "always"
     if paired:
         others = {n: p for n, p in providers.items() if n != primary.provider} or providers
         partner = _pick_agent(ask, say, {**others, **providers}, f"{name}'s partner",
@@ -414,11 +428,12 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
                                            alone=f"{name} carries on alone, without a second opinion",
                                            current=old.partner_fallbacks if old else None, tier=tier,
                                            avoid=(partner.provider, primary.provider))
+        when = _ask_when(ask, say, name, old)
     access = choose(ask, say, f"\nWhat may {name} do in your project?",
                     [(a, ACCESS_HELP[a]) for a in ACCESS_LEVELS],
                     (old.access if old and old.access else "workspace-write"))
     return RoleConfig(name, primary, fallbacks, None, old.critic_rounds if old else 2, access, partner,
-                      partner_fallbacks, does=does)
+                      partner_fallbacks, does=does, partner_when=when, checks=list(old.checks) if old else [])
 
 
 def custom(providers: dict[str, Provider], ask: Ask, say: Say, current: Config | None = None,

@@ -185,6 +185,7 @@ More can be added as [plugins](docs/PLUGINS.md).
 | --- | --- |
 | `agent-hopper` | Opens the CLI of the role you talk to (such as Claude Code). With a pair, every message also goes to the partner. |
 | `solo: ...` | This message stays with the lead alone: faster and cheaper. |
+| `pair: ...` | This message goes to both, also when the lead normally decides (`partner_when = "auto"`). |
 | `agent-hopper -c` | Continue where you left off, with both members' sessions. |
 | `agent-hopper configure` | Change the team. Shows each subscription's quota while you choose. |
 | `agent-hopper quota` | Live quota of every subscription. |
@@ -217,6 +218,24 @@ the partner works in the background:
   `partner_check` has the partner check the result itself (outputs, tests, metrics).
 - **`solo:`** keeps a message with Opus alone. Claude Code's Stop hook records Opus's answers, so
   the partner catches up on what it missed.
+- **Let the lead decide.** By default every message goes to both. With `partner_when = "auto"` you
+  just write, and the lead picks one of three for each message and tells you which:
+  - *alone*: questions and small work whose result it can verify by running it;
+  - *check*: clear but large or risky work, which the partner checks when it is done;
+  - *discuss*: design choices, unclear bugs and costly mistakes; both think it through first.
+- **Your tests have the last word.** With `checks`, agent-hopper runs your tests itself instead of
+  relying on what an agent says about them. A failing one sends the lead back to work once, and the
+  partner reads the output:
+
+  ```toml
+  partner_when = "auto"
+  checks = ["python3 -m unittest", "ruff check src"]
+  ```
+
+  They run when a message changed files (this needs a git project), without a shell, one command
+  per entry, and at most nine minutes in all. They work on any role, with or without a partner, but
+  run outside the agents' sandbox: see [SECURITY.md](SECURITY.md).
+- **Fresh eyes:** the partner checks the work in a new session, not the one where it helped plan it.
 - **Quota:**
   - If the partner runs out, Opus carries on alone, unless the partner has `partner_fallbacks`:
     then the first one with quota stands in.
@@ -247,6 +266,7 @@ Every message goes to both models at once:
 
 A simple question skips steps 2 and 3. If one member runs out of quota, the other carries on alone
 and the missing one gets a summary when it is back. `/solo <message>` goes to the chair alone,
+`/pair <message>` to both when `partner_when = "auto"` leaves the choice to the chair,
 `/details` shows the last whole discussion, `/clear` starts over, and `agent-hopper chat -c`
 continues. Everything is also written to `.agent-hopper/logs/`.
 
@@ -290,7 +310,8 @@ fallbacks = [
 
 - **Out of quota:** each new job checks the primary first and moves to the next fallback.
 - **Quota back:** the next job starts on the primary again; a running job finishes where it is.
-- **Runs out mid-job:** the agent writes a handover note and the work moves on with it.
+- **Runs out mid-job:** the agent writes a handover note and the work moves on with it. agent-hopper
+  adds what it saw itself: the git state, the files, the last commands and the last test result.
 - **Follow-ups** continue the session of whichever agent did the work last.
 
 </details>

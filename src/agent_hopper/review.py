@@ -15,8 +15,12 @@ what the critic finds, for at most `critic_rounds` rounds.
 - Both sides run as chains, so preflight quota checks and handover apply.
   The critic keeps its own session across rounds, so it can check whether
   its earlier issues were fixed.
-- A critic that is unavailable or gives an unreadable answer ends the review;
-  the actor's work stands and the result says it was not fully reviewed.
+- A critic that is unavailable, gives an unreadable answer or asks for changes
+  without naming any ends the review; the actor's work stands and the result
+  says it was not fully reviewed.
+- The role's `checks` (checks.py) run after every round of work, with or
+  without a critic. A failing check goes back to the actor once before the
+  critic is asked, and the critic reads their output: it cannot run them itself.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import checks as checks_mod
+from .checks import Check
 from .config import AgentSpec, HandoverRules, RoleConfig
 from .handover import ChainResult, HandoverRunner, Resume
 from .providers.base import Provider
@@ -39,6 +45,8 @@ Inspect the working directory yourself; the agent's report may be incomplete or 
 - Does the result do everything the task asks?
 - Are there bugs, broken files, or missing pieces?
 - Would a careful senior engineer accept it?
+For each problem say where it is (file:line) and how to see it: the command or input, and the wrong result. If you \
+could not confirm it, say that too.
 Do not ask for changes in style or for extras the task did not ask for.
 
 Reply with JSON only, no other text:
@@ -55,23 +63,26 @@ Use "revise" only for real problems, and then list every one of them.
 """
 
 RECHECK_PROMPT = """The agent says it addressed your issues. Its new report is below. Check the files \
-again: are your earlier issues really fixed, and did the fixes break anything? Same JSON format, \
-JSON only.
+again: are your earlier issues really fixed, and did the fixes break anything? It may have left an issue as it \
+is and said why: if its evidence holds, drop that issue. Same JSON format, JSON only.
 
 # The agent's report
 
 {report}
 """
 
-FIX_PROMPT = """A reviewer ({critic}) checked your work and found problems:
+_WEIGH = """Check each one against the code before you act on it. Fix the real ones with the smallest change that \
+does it; do not rewrite what works. If one is wrong, leave the code as it is and give your evidence. Check your \
+fixes, then report, for each problem, what you changed or why you did not."""
+
+FIX_PROMPT = """{critic} checked your work and found problems:
 
 {issues}
 
-Fix them, check your fixes, then report what you changed."""
+""" + _WEIGH + "\n"
 
-FRESH_FIX_PROMPT = """You are continuing another agent's work on a task. A reviewer ({critic}) checked \
-the work and found problems. Look at the current files, fix the problems, check your fixes, then \
-report what you changed.
+FRESH_FIX_PROMPT = """You are continuing another agent's work on a task. {critic} checked \
+the work and found problems. Look at the current files first. """ + _WEIGH + """
 
 # Task
 
@@ -81,7 +92,7 @@ report what you changed.
 
 {report}
 
-# Problems found by the reviewer
+# Problems found
 
 {issues}
 """
@@ -103,8 +114,6 @@ def parse_verdict(text: str) -> tuple[str, list[str]] | None:
         if verdict not in (APPROVE, REVISE):
             continue
         issues = [str(i).strip() for i in (data.get("issues") or []) if str(i).strip()]
-        if verdict == REVISE and not issues:
-            return APPROVE, []  # "revise" with nothing to fix is an approval
         return verdict, issues
     return None
 
@@ -128,6 +137,7 @@ class ReviewedResult:
     reviews: list[Review] = field(default_factory=list)
     chains: list[ChainResult] = field(default_factory=list)  # every actor chain, in order
     critic_session: str | None = None  # the critic's session after the last review
+    checks: list[Check] = field(default_factory=list)  # the project's checks, as they stand after the last work
 
     @property
     def ok(self) -> bool:
@@ -135,7 +145,9 @@ class ReviewedResult:
 
     @property
     def approved(self) -> bool | None:
-        """True: critic approved. False: issues remained. None: no review happened."""
+        """True: critic approved. False: issues remained or a check fails. None: no review happened."""
+        if any(c.failed for c in self.checks):
+            return False
         if not self.reviews or self.reviews[-1].verdict is None:
             return None
         return self.reviews[-1].verdict == APPROVE
@@ -148,7 +160,16 @@ class ReviewedResult:
     def handoffs(self) -> list[Path]:
         return [p for c in self.chains for p in c.handoffs]
 
+    @property
+    def open_issues(self) -> list[str]:
+        last = self.reviews[-1] if self.reviews else None
+        return [f"check {c.describe()}" for c in self.checks if c.failed] + \
+            (last.issues if last and last.verdict == REVISE else [])
+
     def summary(self) -> str:
+        return self._review_summary() + (f"; {checks_mod.summary(self.checks)}" if self.checks else "")
+
+    def _review_summary(self) -> str:
         if not self.reviews:
             return "not reviewed"
         last = self.reviews[-1]
@@ -182,19 +203,37 @@ class ReviewedRunner:
                               access="read-only", timeout=self.critic_timeout, **kwargs)
 
     def run(self, task: str, *, prompt: str | None = None, resume: Resume | str | None = None,
-            review: bool = True, critic_resume: str | None = None,
-            critic_prompt: str | None = None) -> ReviewedResult:
-        """critic_resume: a session of the critic's agent to review in (a pair's
-        partner reviews in the session where it discussed the work).
-        critic_prompt: the first review's prompt instead of CRITIC_PROMPT, with
-        the same {task} and {report} fields."""
-        chain = self._actor().run(task, prompt=prompt, resume=resume)
+            review: bool | Callable[[ChainResult], bool] = True, critic_prompt: str | None = None,
+            fresh_prompt: str | None = None) -> ReviewedResult:
+        """review: whether the critic looks at the work; a function decides that
+        once the work is done. critic_prompt: the first review's prompt instead
+        of CRITIC_PROMPT, with the same {task} and {report} fields.
+        fresh_prompt: see HandoverRunner.run."""
+        self._before = checks_mod.fingerprint(self.workdir) if self.role.checks else None
+        chain = self._actor().run(task, prompt=prompt, resume=resume, fresh_prompt=fresh_prompt)
         result = ReviewedResult(chain, chains=[chain])
         critic = self.role.critic
-        if not review or critic is None or not chain.ok:
+        if not chain.ok:
+            return result
+        if callable(review):
+            review = review(chain)
+        if self._before is None or checks_mod.fingerprint(self.workdir) != self._before:
+            self._run_checks(result)  # an answer that changed no file needs no tests
+        if any(c.failed for c in result.checks):  # no reviewer is needed to know this
+            self.notice(f"{self.role.name}: the checks fail; sending the work back once")
+            chain = self._send_back(result, task, "agent-hopper ran the project's checks. It",
+                                    "\n\n".join(f"{c.describe()}\n\n```\n{c.output}\n```"
+                                                for c in result.checks if c.failed)
+                                    + "\n\nIf a check failed before your work too and has nothing to do with it, "
+                                      "show that instead of changing unrelated code.")
+            if not chain.ok:
+                self.notice(f"{self.role.name}: the fix run failed; the checks still fail")
+                return result
+            self._run_checks(result)
+        if not review or critic is None:
             return result
 
-        critic_session: str | None = critic_resume
+        critic_session: str | None = None
         for round_no in range(1, self.role.critic_rounds + 1):
             self.notice(f"{self.role.name}: critic review {round_no}/{self.role.critic_rounds} "
                         f"by {critic.describe()}")
@@ -204,6 +243,8 @@ class ReviewedRunner:
                 result.reviews.append(Review(round_no, critic, None, note="the critic did the work itself"))
                 self.notice(f"{self.role.name}: {critic.describe()} did the work itself, so it is not reviewed")
                 break
+            if evidence := checks_mod.report(result.checks):
+                report += "\n\n" + evidence
             prompt_text = (RECHECK_PROMPT.format(report=report) if critic_session and round_no > 1
                            else (critic_prompt or CRITIC_PROMPT).format(task=task.strip(), report=report))
             critic_chain = self._critic().run(prompt_text, resume=critic_session)
@@ -220,6 +261,10 @@ class ReviewedRunner:
                 self.notice(f"{self.role.name}: could not read the critic's verdict; keeping the work")
                 break
             verdict, issues = parsed
+            if verdict == REVISE and not issues:  # neither an approval nor something to fix
+                result.reviews.append(Review(round_no, critic, None, note="the critic asked for changes but named none"))
+                self.notice(f"{self.role.name}: the critic asked for changes but named none; the work is not verified")
+                break
             result.reviews.append(Review(round_no, critic, verdict, issues))
             if verdict == APPROVE:
                 self.notice(f"{self.role.name}: critic approved")
@@ -230,20 +275,32 @@ class ReviewedRunner:
                 break
 
             # Send the issues back to the actor.
-            last_agent = next((a for a in reversed(result.chain.attempts) if a.result), None)
-            fresh_fix = FRESH_FIX_PROMPT.format(critic=critic.describe(), task=task.strip(),
-                                                report=report, issues=_bullets(issues))
-            if last_agent is not None and last_agent.result.session_id:
-                # Back to the agent that did the work, primary or fallback; if
-                # another one runs instead, it gets the whole picture.
-                fix = FIX_PROMPT.format(critic=critic.describe(), issues=_bullets(issues))
-                chain = self._actor().run(task, prompt=fix, fresh_prompt=fresh_fix,
-                                          resume=(last_agent.agent, last_agent.result.session_id))
-            else:
-                chain = self._actor().run(task, prompt=fresh_fix)
-            result.chain = chain
-            result.chains.append(chain)
+            chain = self._send_back(result, task, f"A reviewer ({critic.describe()})", _bullets(issues))
             if not chain.ok:
                 self.notice(f"{self.role.name}: the fix run failed; stopping the review")
                 break
+            self._run_checks(result)
         return result
+
+    def _run_checks(self, result: ReviewedResult) -> None:
+        # Read-only work changed nothing, and nothing may be written for it.
+        if not self.role.checks or self.kwargs.get("access") == "read-only":
+            return
+        self.notice(f"{self.role.name}: running {len(self.role.checks)} check(s)")
+        result.checks = checks_mod.run_checks(self.role.checks, self.workdir)
+        self.notice(f"{self.role.name}: {checks_mod.summary(result.checks)}")
+
+    def _send_back(self, result: ReviewedResult, task: str, who: str, issues: str) -> ChainResult:
+        """Give the problems to the agent that did the work, primary or fallback,
+        in its own session; if another one runs instead, it gets the whole picture."""
+        last = next((a for a in reversed(result.chain.attempts) if a.result), None)
+        fresh = FRESH_FIX_PROMPT.format(critic=who, task=task.strip(), issues=issues,
+                                        report=result.chain.final_text or "(the agent gave no report)")
+        if last is not None and last.result.session_id:
+            chain = self._actor().run(task, prompt=FIX_PROMPT.format(critic=who, issues=issues), fresh_prompt=fresh,
+                                      resume=(last.agent, last.result.session_id))
+        else:
+            chain = self._actor().run(task, prompt=fresh)
+        result.chain = chain
+        result.chains.append(chain)
+        return chain

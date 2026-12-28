@@ -286,7 +286,8 @@ def _summary(cfg: config_mod.Config) -> None:
             say(gray("   ↳ fallback  ") + display.agent_text(fb, out) + (gray("  (for the lead)") if role.partner else ""))
         if role.partner:
             say(gray("   ⇄ partner   ") + display.agent_text(role.partner, out)
-                + gray("  (thinks every request through with it, checks the result of its work)"))
+                + gray("  (joins when the role decides it is worth it)" if role.partner_when == "auto" else
+                       "  (thinks every request through with it, checks the result of its work)"))
             for fb in role.partner_fallbacks:
                 say(gray("   ↳ fallback  ") + display.agent_text(fb, out) + gray("  (for the partner)"))
         elif role.critic:
@@ -509,7 +510,7 @@ def _run_pair(cfg, task, providers, opts, args, on_notice, on_event, role: str =
     pair = pair_mod.Pair(cfg, providers, opts, on_notice=on_notice, on_event=on_member_event,
                          on_impl_event=on_event, on_answer=on_answer, role=role)
     try:
-        result = pair.turn(task)
+        result = pair.run(task)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         display.notice("cancelled")
@@ -858,7 +859,9 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config, role: str =
     if not getattr(args, "quiet", False):
         display.team_banner(cfg, sys.stderr, subtitle=f"{role} in {provider.display_name}, "
                                                       f"{partner.chain.primary.describe()} as partner",
-                            footer=f"every message also goes to the partner · \"solo: ...\" keeps it with the {role}"
+                            footer=(f"the {role} decides when the partner joins · \"pair: ...\" sends it to both"
+                                    if cfg.roles[role].partner_when == "auto" else
+                                    f"every message also goes to the partner · \"solo: ...\" keeps it with the {role}")
                                    + ("   ·   continued" if continuing else "   ·   continue later: agent-hopper -c"))
     os.chdir(workdir)
     os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})

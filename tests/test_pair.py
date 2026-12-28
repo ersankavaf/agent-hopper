@@ -100,7 +100,8 @@ class PairTests(unittest.TestCase):
         self.assertEqual(work.resume, "a1")  # the chair implements in the session where it discussed it
         self.assertIn("Add --verbose to cli.py", work.prompt)
         check = b.requests[2]
-        self.assertEqual((check.access, check.resume), ("read-only", "b1"))  # the partner reviews in its own
+        self.assertEqual((check.access, check.resume), ("read-only", None))  # not where it helped to make the plan
+        self.assertIn("Add --verbose to cli.py", check.prompt)
         self.assertIn("Check the result", check.prompt)  # the outcome, not the code
         self.assertIn("Added --verbose; tests pass.", check.prompt)
         self.assertIn("the commands you ran", work.prompt)  # the doer leaves evidence to check
@@ -213,6 +214,57 @@ class SoloTests(unittest.TestCase):
         result = self.make(a, b).solo("x")
         self.assertEqual(result.answer, "Done by B.")
         self.assertEqual(result.members, ["b huge"])
+
+
+class AutoTests(SoloTests):
+    """partner_when = "auto": the chair decides whether its partner joins."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = config.parse(tomllib.loads(CFG + 'partner_when = "auto"\n'), path=self.workdir / "agent-hopper.toml")
+
+    def test_alone_costs_one_run(self):
+        a = FakeProvider("a", [reply("Fixed the typo.", {"partner": "alone", "why": "small"}, "a1")])
+        b = FakeProvider("b", [])
+        result = self.make(a, b).run("yazım hatasını düzelt")
+        self.assertEqual((result.answer, result.members), ("Fixed the typo.", ["a big"]))
+        self.assertEqual((len(a.requests), len(b.requests)), (1, 0))
+        self.assertEqual(a.requests[0].access, "workspace-write")
+
+    def test_check_has_the_partner_look_at_the_work(self):
+        a = FakeProvider("a", [reply("Migrated.", {"partner": "check"}, "a1"),
+                               [init("a1"), done("Kept the old rows.", session="a1")]])
+        b = FakeProvider("b", [[init("b1"), done('{"verdict": "revise", "issues": ["rows lost"]}', session="b1")],
+                               ])
+        result = self.make(a, b).run("tabloyu taşı")  # critic_rounds = 1: reported, not sent back
+        self.assertEqual(result.members, ["a big", "b huge"])
+        self.assertEqual((b.requests[0].access, b.requests[0].resume), ("read-only", None))
+        self.assertIn("Migrated.", b.requests[0].prompt)
+        self.assertIn("rows lost", result.answer)
+
+    def test_no_readable_decision_means_check(self):
+        a = FakeProvider("a", [[init("a1"), done("Did it.", session="a1")]])
+        b = FakeProvider("b", [[init("b1"), done('{"verdict": "approve", "issues": []}', session="b1")]])
+        self.make(a, b).run("x")
+        self.assertEqual(len(b.requests), 1)
+
+    def test_discuss_starts_a_normal_turn(self):
+        a = FakeProvider("a", [reply("", {"partner": "discuss", "why": "two designs"}, "a1"),
+                               reply("A: SQLite.", {"discuss": False, "act": False}, "a1")])
+        b = FakeProvider("b", [reply("B: Postgres.", {"discuss": False, "act": False}, "b1")])
+        pair = self.make(a, b)
+        result = pair.run("hangi veritabanı?")
+        self.assertEqual((result.answer, len(b.requests)), ("A: SQLite.", 1))
+        self.assertEqual(a.requests[1].resume, "a1")
+        self.assertNotIn("two designs", b.requests[0].prompt)  # the partner thinks on its own
+        self.assertEqual(len(pair.store.turns()), 1)
+
+    def test_the_default_is_a_normal_turn(self):
+        self.cfg.roles["lead"].partner_when = "always"
+        a = FakeProvider("a", [reply("A.", {"discuss": False}, "a1")])
+        b = FakeProvider("b", [reply("B.", {"discuss": False}, "b1")])
+        self.make(a, b).run("x")
+        self.assertEqual(len(b.requests), 1)
 
 
 class ChatPairTests(unittest.TestCase):
