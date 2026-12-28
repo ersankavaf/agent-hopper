@@ -10,7 +10,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from agent_hopper import config, front, orchestrator
+from agent_hopper import config, front, impact, orchestrator
 from agent_hopper.pair import Pair, PairStore
 from agent_hopper.providers import claude, codex
 from tests.test_handover import FakeProvider, done, init, report
@@ -244,6 +244,32 @@ class FrontTests(unittest.TestCase):
         (self.workdir / "a.py").write_text("good")
         self.assertEqual(self.stop(), {})
         self.assertIn("passed", PairStore(self.workdir).turns()[-1]["checks"])
+
+    def test_the_check_and_what_followed_are_recorded_for_stats(self):
+        self.git_project("import pathlib,sys; sys.exit('bad' in pathlib.Path('a.py').read_text())")
+        b = FakeProvider("b", [answer("## Verdict\nrevise\n1. empty input crashes\n\n## My reading\n2. of 3 pass"),
+                               answer("## Verdict\napprove", "b2")])
+        desk = self.desk(FakeProvider("a", []), b)
+        self.prompt("solo: a.py yaz")
+        (self.workdir / "a.py").write_text("ok")
+        desk.t_check({"report": "done"}, lambda t: None)
+        ledger = impact.Ledger(self.workdir)
+        self.assertEqual(impact.items(ledger.events())[0].outcome, "unknown")  # the lead is still at work
+        self.stop()
+        [item] = impact.items(ledger.events())
+        self.assertEqual((item.outcome, item.issues), ("ignored", ["empty input crashes"]))
+        (self.workdir / "a.py").write_text("ok, and empty input")
+        desk.t_check({"report": "fixed"}, lambda t: None)
+        self.stop()
+        [item] = impact.items(ledger.events())
+        self.assertEqual((item.outcome, len(item.reviews)), ("changed", 2))
+        (self.workdir / "a.py").write_text("bad")
+        self.stop()
+        self.assertEqual(impact.items(ledger.events())[0].outcome, "broke")
+        self.prompt("solo: teşekkürler")  # another message: not part of that work
+        (self.workdir / "a.py").write_text("ok")
+        self.stop()
+        self.assertEqual(impact.items(ledger.events())[0].outcome, "broke")
 
     def test_pick_front(self):
         a = FakeProvider("a", [], quotas=[report(blocked=True, provider="a")])

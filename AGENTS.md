@@ -26,8 +26,8 @@ names: read them from the config (`Config.work_roles`, `delegates`, `front_role`
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -t .   # all tests, ~15 s
 PYTHONPATH=src python3 -m unittest tests.test_pair          # one module
-uvx ruff check src tests                                     # lint (rules in pyproject.toml)
-uvx ruff check src tests --fix                               # safe autofixes
+uvx ruff check src tests benchmarks                          # lint (rules in pyproject.toml)
+uvx ruff check src tests benchmarks --fix                    # safe autofixes
 UV_PYTHON_PREFERENCE=only-managed uvx --python 3.13 --from pyinstaller python packaging/build.py  # prebuilt, in dist/
 PYTHONPATH=src python3 -m agent_hopper --help                # run from the checkout
 ```
@@ -49,6 +49,7 @@ src/agent_hopper/
   orchestrator.py   runs one configured role (handover + optional critic)
   review.py         actor-critic loop
   checks.py         runs the project's own checks (tests, linters) after a role's work
+  impact.py         records what a review changed about the work (`agent-hopper stats`)
   pair.py           the lead pair: propose, review, agree, implement, read results
   front.py          the pair inside the lead's own CLI: hooks + the `mcp-pair` MCP server
   reception.py      the receptionist inside its own CLI (`mcp-receptionist`)
@@ -61,6 +62,7 @@ src/agent_hopper/
 tests/              unittest; one test_*.py per module; fixtures/ holds recorded CLI output
 docs/DESIGN.md      design and research notes (Turkish); docs/PLUGINS.md: writing a provider
 examples/           pair.toml, team.toml and custom.toml
+benchmarks/         published.py: lead against partner from published results; runs no model, not shipped
 packaging/          build.py: the prebuilt executable; install.sh (repo root) installs it
 ```
 

@@ -124,6 +124,20 @@ def _load_config(args: argparse.Namespace) -> config_mod.Config | None:
         raise SystemExit(2) from None
 
 
+def cmd_stats(args: argparse.Namespace) -> int:
+    """Read what was recorded; runs no agent."""
+    from . import impact
+
+    events = impact.Ledger(Path(args.cwd or ".")).events()
+    if args.json:
+        work = [{"id": i.id, "at": i.at, "task": i.task, "doer": i.doer, "reviewer": i.reviewer, "outcome": i.outcome,
+                 "issues": i.issues} for i in impact.items(events)]
+        print(json.dumps({"reviewers": impact.summarize(events), "work": work}, indent=2, ensure_ascii=False))
+    else:
+        print(impact.render(events, detail=args.list))
+    return 0
+
+
 def cmd_quota(args: argparse.Namespace) -> int:
     available = registry.available()
     cfg = _load_config(args)
@@ -560,7 +574,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "conversation, every role's agent session and jobs that were cut off)")
     parser.add_argument("--no-status", action="store_true",
                         help="plain `agent-hopper`: no live status line in the receptionist's CLI")
-    sub = parser.add_subparsers(dest="command", metavar="{configure,chat,run,config,quota,providers}")
+    sub = parser.add_subparsers(dest="command", metavar="{configure,chat,run,config,quota,stats,providers}")
 
     ch = sub.add_parser("chat", help="agent-hopper's own chat with the receptionist (plain `agent-hopper` "
                                      "opens the receptionist's own CLI instead)")
@@ -652,6 +666,12 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("-n", "--interval", type=float, default=60.0, metavar="SECONDS",
                    help="how often to read the quota again while open (default: 60, minimum 10)")
     q.set_defaults(func=cmd_quota)
+
+    st = sub.add_parser("stats", help="show what your partner or critic changed about the work in this project")
+    st.add_argument("--list", action="store_true", help="also show each piece of work and what was asked for")
+    st.add_argument("--json", action="store_true", help="machine-readable output")
+    st.add_argument("--cwd", metavar="DIR", help="the project (default: this folder)")
+    st.set_defaults(func=cmd_stats)
     return parser
 
 

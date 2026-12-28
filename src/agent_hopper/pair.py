@@ -59,6 +59,7 @@ import json
 import os
 import re
 import threading
+import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -68,7 +69,7 @@ from typing import Any
 
 from . import checks as checks_mod
 from . import config as config_mod
-from . import orchestrator
+from . import impact, orchestrator
 from . import run as run_mod
 from .config import AgentSpec, Config, RoleConfig
 from .handover import HandoverRunner
@@ -453,7 +454,7 @@ class PairStore:
         """Append a turn numbered after the last one; returns its number."""
         with self.lock():
             turns = self.turns()
-            turn = {**turn, "n": (turns[-1]["n"] if turns else 0) + 1}
+            turn = {**turn, "n": (turns[-1]["n"] if turns else 0) + 1, "id": uuid.uuid4().hex}
             self.add_turn(turn)
             return turn["n"]
 
@@ -529,6 +530,7 @@ class Pair:
         self.store = PairStore(opts.workdir, role)
         self.a = Member("a", RoleConfig(role, rc.primary, list(rc.fallbacks)))
         self.b = Member("b", RoleConfig(f"{role}-partner", rc.partner, list(rc.partner_fallbacks)))
+        self.main = self.a  # who does the work; the other one is the second mind
         self.last: dict[str, Any] = {}  # the last turn's full discussion, for /details
         self._last_text: dict[str, str] = {}
         self._turn_log: Path | None = None
@@ -614,6 +616,8 @@ class Pair:
         resume = (m.spec, m.session) if m.spec and m.session else None
         self._last_text.pop(m.key, None)
         chain = runner.run(prompt, prompt=prompt, resume=resume, fresh_prompt=fresh_prompt)
+        if m is not self.main and not self._other(m).out:  # what a second mind costs (impact.py)
+            impact.Ledger(self.opts.workdir).tokens(m.name, "discussion", impact.chain_tokens(chain, self.providers))
         for path in chain.handoffs:  # a discussion step has nothing to hand over
             path.unlink(missing_ok=True)
         ran = next((a for a in reversed(chain.attempts) if a.result), None)

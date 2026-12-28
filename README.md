@@ -189,6 +189,7 @@ More can be added as [plugins](docs/PLUGINS.md).
 | `agent-hopper -c` | Continue where you left off, with both members' sessions. |
 | `agent-hopper configure` | Change the team. Shows each subscription's quota while you choose. |
 | `agent-hopper quota` | Live quota of every subscription. |
+| `agent-hopper stats` | What your partner or critic changed about the work in this project. |
 
 ## 📖 Details
 
@@ -235,6 +236,18 @@ the partner works in the background:
   They run when a message changed files (this needs a git project), without a shell, one command
   per entry, and at most nine minutes in all. They work on any role, with or without a partner, but
   run outside the agents' sandbox: see [SECURITY.md](SECURITY.md).
+- **Is the partner worth it?** `agent-hopper stats` answers that from your own work, without running
+  a model. Whenever the partner (or a critic) checks finished work, agent-hopper records its verdict,
+  the result of your `checks` and whether files changed afterwards:
+
+  ```bash
+  agent-hopper stats          # how often it approved, asked for changes, and what followed
+  agent-hopper stats --list   # each piece of work, with the problems it named
+  ```
+
+  Without `checks` and a git project it cannot tell better from worse. It does not measure what the
+  partner adds by planning along, and it counts only the partner's tokens, as its CLI reports them.
+  The record stays in `.agent-hopper/reviews.jsonl`.
 - **Fresh eyes:** the partner checks the work in a new session, not the one where it helped plan it.
 - **Quota:**
   - If the partner runs out, Opus carries on alone, unless the partner has `partner_fallbacks`:

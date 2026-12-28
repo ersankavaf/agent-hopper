@@ -6,13 +6,15 @@ actor-critic review for a role, then runs it.
 from __future__ import annotations
 
 import dataclasses
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import checks as checks_mod
 from . import config as config_mod
 from . import delegate as delegate_mod
-from . import registry
+from . import impact, registry
 from . import run as run_mod
 from . import status as status_mod
 from .config import AgentSpec, Config, RoleConfig
@@ -109,11 +111,25 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
         if job is not None:
             job.finish("stopped")
         raise
+    record_reviews(reviewed, task, opts.workdir)
     if job is not None:
         job.finish(finish_state(reviewed.chain))
         if not run_mod.SHUTDOWN.is_set():  # cut off: keep the session recorded mid-run
             remember(SessionStore(opts.workdir), "roles", role_name, last_session(reviewed))
     return role, reviewed
+
+
+def record_reviews(reviewed: ReviewedResult, task: str, workdir: Path) -> None:
+    """Keep what the critic or partner said and what became of the work, for `agent-hopper stats`."""
+    if not reviewed.reviews:
+        return
+    ledger, id = impact.Ledger(workdir), uuid.uuid4().hex
+    doer = next((a.agent.describe() for a in reversed(reviewed.chains[0].attempts) if a.result), "")
+    for r in reviewed.reviews:
+        ledger.review(id, task=task, doer=doer, reviewer=r.critic.describe(), verdict=r.verdict, issues=r.issues,
+                      checks=r.checks, state=r.state)
+        ledger.tokens(r.critic.describe(), "review", r.tokens)
+    ledger.after(id, checks=impact.codes(reviewed.checks), state=checks_mod.fingerprint(workdir))
 
 
 def finish_state(chain) -> str:

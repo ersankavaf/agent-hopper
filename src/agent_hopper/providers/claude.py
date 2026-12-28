@@ -146,6 +146,13 @@ class ClaudeProvider(Provider):
     executable = "claude"
     supports_mcp = True
 
+    def count_tokens(self, usage: dict) -> dict[str, int]:
+        """Claude counts what it wrote to the cache apart from input_tokens."""
+        out = super().count_tokens(usage)
+        if out:
+            out["input"] += int(usage.get("cache_creation_input_tokens") or 0)
+        return out
+
     def list_models(self) -> list[ModelInfo]:
         return list(MODELS)
 

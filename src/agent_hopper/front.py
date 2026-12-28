@@ -45,7 +45,7 @@ from typing import Any
 
 from . import checks as checks_mod
 from . import config as config_mod
-from . import mcpserver, orchestrator, proc
+from . import impact, mcpserver, orchestrator, proc
 from . import run as run_mod
 from . import status as status_mod
 from .config import AgentSpec, Config
@@ -286,7 +286,15 @@ def on_stop(pair: Pair, payload: dict[str, Any]) -> dict[str, Any]:
     turns = pair.store.turns()
     if isinstance(text, str) and text.strip() and turns:
         pair.store.update_turn(turns[-1]["n"], answer=text.strip()[:6000])
-    return _check_turn(pair, again=bool(payload.get("stop_hook_active")))
+    ledger, id = impact.Ledger(pair.opts.workdir), turns[-1].get("id") if turns else None
+    reviewed = bool(id) and ledger.reviewed(id)
+    # Before the checks, which may leave files behind.
+    state = checks_mod.fingerprint(pair.opts.workdir) if reviewed else None
+    codes: dict[str, int | None] = {}
+    out = _check_turn(pair, again=bool(payload.get("stop_hook_active")), codes=codes)
+    if reviewed:
+        ledger.after(id, checks=codes, state=state)
+    return out
 
 
 def _checks_path(pair: Pair) -> Path:
@@ -310,16 +318,20 @@ def _save_checks(pair: Pair, **fields: Any) -> None:
         os.replace(tmp, path)
 
 
-def _check_turn(pair: Pair, *, again: bool) -> dict[str, Any]:
+def _check_turn(pair: Pair, *, again: bool, codes: dict[str, int | None]) -> dict[str, Any]:
     """Run the role's checks when this turn changed files. A failing one keeps
-    the lead working, once per message; after that the user is told."""
+    the lead working, once per message; after that the user is told. codes:
+    gets each check's exit code, as far as it is known."""
     commands, workdir = pair.lead.checks, pair.opts.workdir
     if not commands or pair.lead.access == "read-only":
         return {}
     now, known = checks_mod.fingerprint(workdir), _load_checks(pair)
+    if now is not None and now == known.get("passed"):
+        codes.update(dict.fromkeys(commands, 0))
     if now is None or now in (known.get("start"), known.get("passed")):
         return {}  # no git to tell, nothing changed, or this very state passed already
     results = checks_mod.run_checks(commands, workdir, total=CHECK_BUDGET)
+    codes.update(impact.codes(results))
     summary = checks_mod.summary(results)
     if turns := pair.store.turns():
         pair.store.update_turn(turns[-1]["n"], checks=summary)
@@ -352,6 +364,7 @@ class Desk:
         self.step = ""  # the partner's latest step, sent as progress while the lead waits
         self.pair = Pair(cfg, self.providers, opts, on_event=self._event, role=role)
         self.front_key = front_key
+        self.pair.main = self.front
         self.lock = threading.Lock()  # the partner has one session: one step at a time
         self.proposals: dict[int, dict[str, Any]] = {}
         self.verdict = ""  # what the partner's last check said, in a session of its own
@@ -533,7 +546,7 @@ class Desk:
         task = str(args.get("task") or (turns[-1]["user"] if turns else "")).strip()
         self._note(f"Work report: {report}")
         access = config_mod.effective_access(self.pair.lead.access, self.opts.access)
-        evidence = ""
+        evidence, results = "", []
         if self.pair.lead.checks and access != "read-only":
             progress("running the project's checks")
             results = checks_mod.run_checks(self.pair.lead.checks, self.opts.workdir)
@@ -554,6 +567,11 @@ class Desk:
             self.verdict, self.verdict_told = text[:6000], False
             self.verdict_turn = turns[-1]["n"] if turns else 0
             self._note(f"{self.partner.name} checked the work: {text}")
+            if turns and (id := turns[-1].get("id")):
+                verdict, issues = impact.read_verdict(text)
+                impact.Ledger(self.opts.workdir).review(
+                    id, task=task, doer=self.front.name, reviewer=self.partner.name, verdict=verdict, issues=issues,
+                    checks=results, state=checks_mod.fingerprint(self.opts.workdir))
         return ok, evidence + text  # the lead may not be allowed to run the tests itself
 
     def t_note(self, args: dict[str, Any], progress: mcpserver.Progress) -> tuple[bool, str]:

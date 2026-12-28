@@ -136,6 +136,14 @@ class Provider(ABC):
     # lead's own CLI.
     supports_lead_cli = False
 
+    def count_tokens(self, usage: dict) -> dict[str, int]:
+        """RunResult.usage as {"input": read anew, "cached": read from the
+        cache, "output": written}. Empty when the CLI does not say."""
+        if "output_tokens" not in usage:
+            return {}
+        n = lambda key: int(usage.get(key) or 0)  # noqa: E731
+        return {"input": n("input_tokens"), "cached": n("cache_read_input_tokens"), "output": n("output_tokens")}
+
     def interactive_command(self, *, instructions: str, mcp_servers: list, model: str | None = None,
                             effort: str | None = None, status: StatusLine | None = None,
                             resume: str | None = None, session_id: str | None = None,

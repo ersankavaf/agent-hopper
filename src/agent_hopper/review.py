@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import checks as checks_mod
+from . import impact
 from .checks import Check
 from .config import AgentSpec, HandoverRules, RoleConfig
 from .handover import ChainResult, HandoverRunner, Resume
@@ -129,6 +130,10 @@ class Review:
     verdict: str | None  # approve / revise / None (no usable answer)
     issues: list[str] = field(default_factory=list)
     note: str = ""
+    # How the work stood when it was reviewed (see impact.py).
+    checks: list[Check] = field(default_factory=list)
+    state: str | None = None
+    tokens: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -247,25 +252,28 @@ class ReviewedRunner:
                 report += "\n\n" + evidence
             prompt_text = (RECHECK_PROMPT.format(report=report) if critic_session and round_no > 1
                            else (critic_prompt or CRITIC_PROMPT).format(task=task.strip(), report=report))
+            stood = {"checks": result.checks, "state": checks_mod.fingerprint(self.workdir)}
             critic_chain = self._critic().run(prompt_text, resume=critic_session)
+            stood["tokens"] = impact.chain_tokens(critic_chain, self.providers)
             if not critic_chain.ok:
                 why = "critic unavailable" + (" (out of quota)" if critic_chain.out_of_quota else "")
-                result.reviews.append(Review(round_no, critic, None, note=why))
+                result.reviews.append(Review(round_no, critic, None, note=why, **stood))
                 self.notice(f"{self.role.name}: {why}; keeping the work as it is")
                 break
             critic_session = critic_chain.final.session_id if critic_chain.final else None
             result.critic_session = critic_session
             parsed = parse_verdict(critic_chain.final_text)
             if parsed is None:
-                result.reviews.append(Review(round_no, critic, None, note="unreadable critic answer"))
+                result.reviews.append(Review(round_no, critic, None, note="unreadable critic answer", **stood))
                 self.notice(f"{self.role.name}: could not read the critic's verdict; keeping the work")
                 break
             verdict, issues = parsed
             if verdict == REVISE and not issues:  # neither an approval nor something to fix
-                result.reviews.append(Review(round_no, critic, None, note="the critic asked for changes but named none"))
+                result.reviews.append(Review(round_no, critic, None, note="the critic asked for changes but named none",
+                                             **stood))
                 self.notice(f"{self.role.name}: the critic asked for changes but named none; the work is not verified")
                 break
-            result.reviews.append(Review(round_no, critic, verdict, issues))
+            result.reviews.append(Review(round_no, critic, verdict, issues, **stood))
             if verdict == APPROVE:
                 self.notice(f"{self.role.name}: critic approved")
                 break

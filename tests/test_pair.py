@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
+import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
 
-from agent_hopper import config, orchestrator
+from agent_hopper import config, impact, orchestrator
 from agent_hopper.chat import Chat
 from agent_hopper.pair import Pair, PairStore, split_meta
 from tests.test_handover import FakeProvider, done, init, report
@@ -241,6 +244,29 @@ class AutoTests(SoloTests):
         self.assertEqual((b.requests[0].access, b.requests[0].resume), ("read-only", None))
         self.assertIn("Migrated.", b.requests[0].prompt)
         self.assertIn("rows lost", result.answer)
+
+    def test_the_review_is_recorded_for_stats(self):
+        """critic_rounds = 2: the partner finds a bug, the chair fixes it, and the project's check shows it."""
+        subprocess.run(["git", "init", "-q"], cwd=self.workdir, check=True)
+        self.cfg.roles["lead"].critic_rounds = 2
+        code = "import pathlib,sys; sys.exit('bad' in pathlib.Path('a.py').read_text())"
+        self.cfg.roles["lead"].checks = [shlex.join([sys.executable, "-c", code])]
+        target = self.workdir / "a.py"
+
+        class Worker(FakeProvider):
+            def run(self, request):
+                # The first check failure goes back to the chair, which does not fix it; the partner's word does.
+                target.write_text("bad" if len(self.requests) < 2 else "good")
+                return super().run(request)
+
+        a = Worker("a", [reply("Done.", {"partner": "check"}, "a1"),
+                         [init("a1"), done("Not mine.", session="a1")], [init("a1"), done("Fixed.", session="a1")]])
+        b = FakeProvider("b", [[init("b1"), done('{"verdict": "revise", "issues": ["a.py is bad"]}', session="b1")],
+                               [init("b1"), done('{"verdict": "approve", "issues": []}', session="b1")]])
+        self.make(a, b).run("a.py yaz")
+        [item] = impact.items(impact.Ledger(self.workdir).events())
+        self.assertEqual((item.outcome, item.doer, item.reviewer), ("fixed", "a big", "b huge"))
+        self.assertEqual(item.issues, ["a.py is bad"])
 
     def test_no_readable_decision_means_check(self):
         a = FakeProvider("a", [[init("a1"), done("Did it.", session="a1")]])

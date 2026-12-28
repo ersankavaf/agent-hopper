@@ -258,6 +258,14 @@ class CodexProvider(Provider):
         self._models: list[ModelInfo] | None = None
         self._all_models: list[ModelInfo] | None = None
 
+    def count_tokens(self, usage: dict) -> dict[str, int]:
+        """Codex counts what it read from the cache inside input_tokens."""
+        if "output_tokens" not in usage:
+            return {}
+        n = lambda key: int(usage.get(key) or 0)  # noqa: E731
+        cached = n("cached_input_tokens")
+        return {"input": max(0, n("input_tokens") - cached), "cached": cached, "output": n("output_tokens")}
+
     def _load_models(self) -> None:
         if self._models is not None:
             return

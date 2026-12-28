@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/ruff-action@v4.1.0
         with:
-          args: check src tests
+          args: check src tests benchmarks
 
   # Build the prebuilt agent-hopper and install it with install.sh, as users do.
   package:

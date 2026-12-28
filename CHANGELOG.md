@@ -25,6 +25,9 @@ no longer be read, and the release notes say how to update it.
 - The partner checks finished work in a new session, so that it does not defend a plan it helped
   to make. Reviewers say how to see each problem, and the agent that did the work may answer one
   with evidence instead of following it.
+- `agent-hopper stats` shows what a partner or critic changed about the work in a project: how often
+  it approved, asked for changes, and whether files and your `checks` changed afterwards, plus the
+  tokens it used. It is recorded as you work, from now on, and runs no model.
 - Long command output in logs and notes keeps its end, where the result is, and not only its start.
 
 ## 0.3.0
