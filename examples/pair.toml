@@ -37,6 +37,7 @@ critic_rounds = 2            # how many times the partner may send the work back
                              # Claude edits files but runs no shell (Codex runs it sandboxed)
 # access = "auto"            # or: commands too, with Claude Code checking each risky one first
 # max_turns = 80             # stop a headless Claude Code run after this many turns
+# acceptance = "tests/acceptance"   # tests you wrote first: agents make them pass, never edit them
 
 # Refused in every Claude Code session, whatever its access: force pushes, reset --hard, merges,
 # .env and sign-in files (on by default). Add rules of your own:

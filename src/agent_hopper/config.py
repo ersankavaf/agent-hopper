@@ -163,6 +163,16 @@ class RoleConfig:
     max_turns: int | None = None  # the most agent turns of one headless run (Claude Code)
     sandbox: bool = False  # shell commands in Claude Code's OS-level sandbox
     isolation: str | None = None  # "worktree": its subtasks run in a git worktree of their own (worktree.py)
+    acceptance: str | None = None  # the user's acceptance tests (a file or folder): agents make them pass, never edit
+
+    def acceptance_rules(self) -> tuple[str, ...]:
+        """Permission rules that keep agents from changing the acceptance tests."""
+        if not self.acceptance:
+            return ()
+        target = self.acceptance.strip("/")
+        pattern = f"**/{target}/**"
+        exact = f"**/{target}"
+        return tuple(f"{tool}({p})" for tool in ("Edit", "Write", "NotebookEdit") for p in (exact, pattern))
 
     @property
     def about(self) -> str:
@@ -313,7 +323,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
             raise ConfigError(f"{where}: expected a table")
         allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds", "access", "partner",
                    "partner_fallbacks", "partner_when", "checks", "does", "delegates_to", "max_turns", "sandbox",
-                   "isolation"}
+                   "isolation", "acceptance"}
         extra = set(raw) - allowed
         if extra:
             raise ConfigError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
@@ -381,10 +391,20 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
                 raise ConfigError(f"{where}.isolation: expected one of {', '.join(ISOLATION)}, got {isolation!r}")
             if routes:
                 raise ConfigError(f"{where}.isolation: the receptionist does no work")
+        acceptance = raw.get("acceptance")
+        if acceptance is not None:
+            if routes:
+                raise ConfigError(f"{where}.acceptance: the receptionist does no work")
+            if not isinstance(acceptance, str) or not acceptance.strip("/ "):
+                raise ConfigError(f"{where}.acceptance: expected the path of a file or folder, such as \"tests/acceptance\"")
+            parts = Path(acceptance).parts
+            if Path(acceptance).is_absolute() or ".." in parts or any(c in acceptance for c in "*?[]"):
+                raise ConfigError(f"{where}.acceptance: a path inside the project, without .. or wildcards")
+            acceptance = acceptance.strip().rstrip("/")
         roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access, partner, partner_fallbacks,
                                  does.strip() if does else None, partner_when=when, checks=list(checks),
                                  delegates_to=list(delegates_to) if delegates_to is not None else None,
-                                 max_turns=max_turns, sandbox=sandbox, isolation=isolation)
+                                 max_turns=max_turns, sandbox=sandbox, isolation=isolation, acceptance=acceptance)
     # Built-in roles first in their usual order, then the others as written.
     roles = {**{n: roles[n] for n in ROLES if n in roles}, **{n: r for n, r in roles.items() if n not in ROLES}}
 
@@ -589,6 +609,8 @@ def validate(config: Config, providers: dict[str, Any] | None = None) -> list[Is
             err(f"{where}.isolation", "a pair keeps its state in the project, so it cannot work in a worktree yet")
         if role.isolation and not any(role.name in config.delegates(r) for r in config.roles):
             warn(f"{where}.isolation", "nobody delegates to this role, and only subtasks run in a worktree")
+        if role.acceptance and config.path and not (Path(config.path).parent / role.acceptance).exists():
+            warn(f"{where}.acceptance", f"{role.acceptance} does not exist yet; write the acceptance tests first")
         if any(a.effort == "max" for a in agents):
             warn(where, "effort max tends to overthink everyday work; xhigh or high is usually better")
     h = config.handover
@@ -692,6 +714,8 @@ def render(config: Config) -> str:
             out.append("sandbox = true")
         if role.isolation:
             out.append(f"isolation = {_q(role.isolation)}")
+        if role.acceptance:
+            out.append(f"acceptance = {_q(role.acceptance)}")
         out.append("")
     return "\n".join(out).rstrip() + "\n"
 

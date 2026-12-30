@@ -229,6 +229,29 @@ class FrontTests(unittest.TestCase):
     def stop(self, **payload):
         return front.on_stop(self.hook_pair(), {"last_assistant_message": "bitti", **payload})
 
+    def test_the_next_message_is_told_which_long_jobs_ended(self):
+        from agent_hopper import longjobs
+        store = longjobs.Store(self.workdir)
+        store.add("validate", result="runs/result.json", note="30 min smoke run")
+        out = self.prompt("ne durumdayız?")
+        self.assertNotIn("long jobs ended", json.dumps(out))
+        (self.workdir / "runs").mkdir()
+        (self.workdir / "runs" / "result.json").write_text("{}")
+        out = self.prompt("ne durumdayız?")
+        self.assertIn("validate: finished", out["hookSpecificOutput"]["additionalContext"])
+        self.assertNotIn("long jobs ended", json.dumps(self.prompt("ya şimdi?")))  # told once
+
+    def test_the_acceptance_tests_are_checked_at_the_stop(self):
+        self.git_project("import sys; sys.exit(0)")
+        (self.workdir / "acc").mkdir()
+        (self.workdir / "acc" / "t.py").write_text("assert reward > 40\n")
+        self.cfg.roles["lead"].acceptance = "acc"
+        self.prompt("ödülü geçir")
+        (self.workdir / "acc" / "t.py").write_text("assert True\n")
+        out = self.stop()
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("acc/t.py", out["reason"])
+
     def test_stop_hook_runs_the_checks_when_files_changed(self):
         self.git_project("import pathlib,sys; sys.exit('bad' in pathlib.Path('a.py').read_text())")
         self.prompt("ne düşünüyorsun?")

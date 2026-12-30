@@ -150,6 +150,74 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if any(f.level == doctor.WARN for f in findings) else 0
 
 
+def cmd_jobs(args: argparse.Namespace) -> int:
+    """Long jobs (longjobs.py): list, add, forget, wait."""
+    from . import longjobs
+    workdir = Path(args.cwd or ".").resolve()
+    store = longjobs.Store(workdir)
+    if args.action == "add":
+        if not args.name:
+            display.error("say the job's name: agent-hopper jobs add <name> --pid N --log FILE --result FILE")
+            return 2
+        try:
+            job = store.add(args.name, pid=args.pid, log=args.log, result=args.result, note=args.note or "")
+        except ValueError as exc:
+            display.error(str(exc))
+            return 2
+        display.success(f"registered {job.describe()}")
+        return 0
+    if args.action == "forget":
+        if not args.name or not store.forget(args.name):
+            display.error(f"no job named {args.name!r}")
+            return 2
+        display.success(f"forgot {args.name}")
+        return 0
+    if args.action == "wait":
+        if args.name and store.get(args.name) is None:
+            display.error(f"no job named {args.name!r}")
+            return 2
+        display.notice("waiting for " + (args.name or "every running job") + " (Ctrl-C to stop waiting; the jobs "
+                       "go on)")
+        try:
+            ended = store.wait(args.name, poll=args.poll)
+        except KeyboardInterrupt:
+            print(file=sys.stderr)
+            return 130
+        for job in ended:
+            print(job.describe())
+        if args.review and ended:
+            return _review_jobs(args, store, ended)
+        return 0
+    jobs = store.all()
+    if not jobs:
+        print("No long jobs here. Agents register theirs with: agent-hopper jobs add <name> --pid N --log FILE "
+              "--result FILE")
+        return 0
+    for job in jobs:
+        print(job.describe() + f"  (started {job.started[:16].replace('T', ' ')})")
+        if last := longjobs.tail(workdir, job):
+            print("    " + last.replace("\n", "\n    "))
+    return 0
+
+
+def _review_jobs(args: argparse.Namespace, store, ended) -> int:
+    """After `jobs wait --review`: the role you talk to reads the results."""
+    from . import longjobs
+    cfg = _checked_config(args)
+    role = _main_role(cfg)
+    if not role:
+        display.error("the config has no role to read the results")
+        return 2
+    code = 0
+    for job in ended:
+        task = longjobs.review_task(store.workdir, job)
+        run_args = build_parser().parse_args([*(["--config", str(cfg.path)] if cfg.path else []), "run", "--role",
+                                              role, "--cwd", str(store.workdir), task])
+        code = run_args.func(run_args) or code
+        store.mark_told([job])
+    return code
+
+
 def cmd_review_guide(args: argparse.Namespace) -> int:
     """Draft REVIEW.md from the project's own files; runs no model."""
     from . import standards
@@ -711,7 +779,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-status", action="store_true",
                         help="plain `agent-hopper`: no live status line in the receptionist's CLI")
     sub = parser.add_subparsers(dest="command",
-                                metavar="{configure,chat,run,config,checks,quota,stats,doctor,review-guide,"
+                                metavar="{configure,chat,run,config,checks,jobs,quota,stats,doctor,review-guide,"
                                         "providers}")
 
     ch = sub.add_parser("chat", help="agent-hopper's own chat with the receptionist (plain `agent-hopper` "
@@ -819,6 +887,18 @@ def build_parser() -> argparse.ArgumentParser:
     ck.add_argument("--role", help="which role (default: the one you talk to)")
     ck.set_defaults(func=cmd_checks)
 
+    jb = sub.add_parser("jobs", help="long jobs (training, evaluations) the agents started: list, add, wait")
+    jb.add_argument("action", choices=["list", "add", "forget", "wait"], nargs="?", default="list")
+    jb.add_argument("name", nargs="?", help="the job's name")
+    jb.add_argument("--pid", type=int, help="with add: its process on this machine")
+    jb.add_argument("--log", help="with add: its log file")
+    jb.add_argument("--result", help="with add: the file it writes when it is done")
+    jb.add_argument("--note", help="with add: what it checks")
+    jb.add_argument("--review", action="store_true", help="with wait: then the role you talk to reads the results")
+    jb.add_argument("--poll", type=float, default=30.0, help=argparse.SUPPRESS)
+    jb.add_argument("--cwd", metavar="DIR", help="the project (default: this folder)")
+    jb.set_defaults(func=cmd_jobs)
+
     dr = sub.add_parser("doctor", help="check how this project is set up for agents (reads files, runs no model)")
     dr.add_argument("--cwd", metavar="DIR", help="the project (default: this folder)")
     dr.set_defaults(func=cmd_doctor)
@@ -911,7 +991,7 @@ def _guard(provider, cfg: config_mod.Config, rc: config_mod.RoleConfig) -> dict:
     sandboxed, for CLIs that take them (Provider.supports_guard)."""
     if not getattr(provider, "supports_guard", False):
         return {}
-    return {"deny": cfg.safety.rules(), "sandbox": rc.sandbox}
+    return {"deny": tuple(dict.fromkeys([*cfg.safety.rules(), *rc.acceptance_rules()])), "sandbox": rc.sandbox}
 
 
 def _delegate_servers(cfg: config_mod.Config, role: str, provider, workdir: Path, access: str | None) -> list:
@@ -956,6 +1036,12 @@ def cmd_role_front(args: argparse.Namespace, cfg: config_mod.Config, role: str) 
             + " agent-hopper runs you; the user talks to you here.")
     if servers:
         text += "\n\n" + delegate_mod.delegator_instructions(cfg, role)
+    if rc.acceptance:
+        from .checks import ACCEPTANCE_NOTE
+        text += "\n\n" + ACCEPTANCE_NOTE.format(path=rc.acceptance)
+    if access in ("auto", "full"):
+        from . import longjobs
+        text += "\n\n" + longjobs.instructions()
     kind = None if getattr(args, "no_status", False) else provider.status_line
     # Only a command status line: the delegate server has no status resource for Codex's footer.
     status = StatusLine(command=_statusline_command(cfg.path, workdir), mcp_server="", mcp_tool="") \

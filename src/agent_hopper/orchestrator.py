@@ -94,7 +94,12 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
                                                 parent_job=job.data["id"] if job else None, role=role_name)]
             on_notice(f"{role_name} can delegate to: " + ", ".join(targets))
 
+    if role.acceptance:
+        system = "\n\n".join(s for s in (system, checks_mod.ACCEPTANCE_NOTE.format(path=role.acceptance)) if s)
     access = config_mod.effective_access(role.access, opts.access)
+    if access in ("auto", "full"):  # it can start long jobs: say how
+        from . import longjobs
+        system = "\n\n".join(s for s in (system, longjobs.instructions()) if s)
     on_notice(f"{role.name} access: {access}" + (" (from the config)" if role.access and access == role.access
                                                   else ""))
     if role.critic and opts.review and review is None:

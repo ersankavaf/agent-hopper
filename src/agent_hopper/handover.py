@@ -477,7 +477,7 @@ class HandoverRunner:
                           access=access or self.access, resume=resume, timeout=timeout or self.timeout,
                           system_prompt=self.system_prompt, mcp_servers=self.mcp_servers if tools else [],
                           max_turns=self.role.max_turns if tools else None, sandbox=self.role.sandbox,
-                          deny=self.safety.rules())
+                          deny=tuple(dict.fromkeys([*self.safety.rules(), *self.role.acceptance_rules()])))
 
     def _run_one(self, provider: Provider, spec: AgentSpec, prompt: str,
                  resume: str | None) -> tuple[RunResult, Activity, Decision | None]:

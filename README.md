@@ -190,6 +190,12 @@ comes from: the agent makers' own guides, such as
   checks yet? `configure` and the first `agent-hopper` ask once, with the commands your project
   suggests, and agents suggest the quick checks they keep running. Only you add them:
   `agent-hopper checks add "python3 -m pytest -q"`.
+- 🔒 **Acceptance tests the agents cannot bend.** Write them first, name them with
+  `acceptance = "tests/acceptance"`, and agents may only make them pass: Claude Code is refused any
+  edit there, and every agent's work that changes them anyway is sent back.
+- ⏳ **Long jobs that outlast a turn.** A 30-minute validation or a two-day training run is started
+  detached and registered with `agent-hopper jobs add`; the next message tells the agents it ended,
+  and `agent-hopper jobs wait --review` has them read the results as soon as it does.
 - 🔍 **Reviews by your standard.** Reviewers get the diff from git and your `REVIEW.md`: evidence
   with `file:line`, no style nits. No `REVIEW.md`? agent-hopper offers to draft one from your
   project's files, once.
@@ -231,6 +237,8 @@ More can be added as [plugins](docs/PLUGINS.md).
 | `agent-hopper stats --lessons` | What reviewers keep finding, to turn into tests or `REVIEW.md` lines. |
 | `agent-hopper doctor` | Is this project set up the way agents work best? Says what to fix. |
 | `agent-hopper checks add "..."` | Add a test or lint command that agent-hopper runs after the work. |
+| `agent-hopper jobs` | Long jobs the agents started (training, evaluations), and how they stand. |
+| `agent-hopper jobs wait --review` | Wait for a long job; then the role you talk to reads its results. |
 
 ## 📖 Details
 
@@ -386,6 +394,9 @@ sandbox = true                       # shell commands in Claude Code's OS sandbo
 
 [roles.video]
 isolation = "worktree"               # its subtasks work in a git worktree of their own
+
+[roles.trainer]
+acceptance = "eval/acceptance"       # your tests: agents make them pass, never edit them
 ```
 
 - **The guard** refuses, in every Claude Code session agent-hopper starts, whatever permission mode:
@@ -406,6 +417,16 @@ isolation = "worktree"               # its subtasks work in a git worktree of th
   longer apply, nothing is changed: they are kept on a branch and as a `.patch` file. Ignored files
   a subtask needs (such as `.env`) go in `.worktreeinclude`. Up to `max_parallel` run at once;
   subtasks in your folder itself still run one at a time.
+- **`acceptance`** names a file or folder of tests you wrote first. Claude Code gets edit rules
+  that refuse it, every agent is told the tests are yours, and agent-hopper compares them before and
+  after the work: a change counts as a failing check and goes back to the agent. Run them with your
+  `checks`, or, when they take long (an evaluation over many seeds), as a long job.
+- **Long jobs** (`agent-hopper jobs`): agents with `auto` or `full` access are told to start
+  anything that runs longer than a few minutes detached, with a log and a result file, and to
+  register it (`agent-hopper jobs add <name> --pid … --log … --result …`) instead of waiting. A job
+  is finished when its result file appears (and its process has ended), stopped when its process
+  ended without one. A cluster job needs only the result file its job writes where your machine can
+  see it. agent-hopper runs nothing the agent wrote to find this out.
 - **Two failed fixes, then a fresh start.** When a reviewer sends the work back a third time, the
   fix starts in a new session, told what was tried, instead of repeating itself in the old one.
 
@@ -425,6 +446,7 @@ agent-hopper run --no-review "task"                                # skip the cr
 agent-hopper run --from-handoff .agent-hopper/handoffs/<file>.md   # continue handed-over work
 agent-hopper run --provider codex --model gpt-6-luna "task"
 agent-hopper checks             # the commands run after each role's work (add "...", clear, --role)
+agent-hopper jobs               # long jobs: list, add, forget, wait [name] --review
 agent-hopper doctor             # how this project is set up for agents, and what to fix
 agent-hopper review-guide       # draft a REVIEW.md from this project's files (--write saves it)
 agent-hopper stats --lessons    # what reviewers keep finding

@@ -224,6 +224,12 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
                 servers = [server_spec(cfg.path, where, max_access, parent_job=job.data["id"], role=role,
                                        subtask=role)]
                 log.write(f"» {role} can delegate to: {', '.join(delegate_roles(cfg, role))}\n")
+            if rc.acceptance:
+                from .checks import ACCEPTANCE_NOTE
+                system = "\n\n".join(s for s in (system, ACCEPTANCE_NOTE.format(path=rc.acceptance)) if s)
+            if access in ("auto", "full") and where == workdir:  # a worktree is gone when the subtask ends
+                from . import longjobs
+                system = "\n\n".join(s for s in (system, longjobs.instructions()) if s)
             runner = ReviewedRunner(rc, cfg.handover, providers, workdir=where, access=access,
                                     system_prompt=system, mcp_servers=servers,
                                     on_event=on_event, on_notice=on_notice, on_session=on_session,

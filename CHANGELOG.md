@@ -9,6 +9,15 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+- `acceptance = "tests/acceptance"` on a role: tests you wrote first, which agents must make pass
+  and may not change. Claude Code is refused edits there (also in its own CLI), every agent is told
+  they are yours, and a change to them counts as a failing check that goes back to the agent.
+- Long jobs: agents with `auto` or `full` access start long work (training, long evaluations,
+  cluster jobs) detached and register it with `agent-hopper jobs add`, instead of waiting in their
+  turn. `agent-hopper jobs` lists them, the next message in the lead's own CLI is told which ended,
+  and `agent-hopper jobs wait [name] --review` waits and then has the role you talk to read the
+  results. agent-hopper tells that a job ended from its process and its result file only.
+
 ## 0.4.1
 
 - `agent-hopper configure` suggests what Claude Code and Codex now advise: `access = "auto"` where a
