@@ -9,6 +9,11 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+- The setup questions say plainly what they ask, what the answer is for and how to answer it
+  (test commands, the step limit, access, review rules, the partner).
+- `doctor` and `configure` suggest test commands that fit the project: `uv run` in a uv project,
+  and pytest for plain `def test_...` functions, which unittest would not run at all.
+
 ## 0.4.2
 
 - `acceptance = "tests/acceptance"` on a role: tests you wrote first, which agents must make pass

@@ -42,13 +42,25 @@ def suggested_checks(root: Path) -> list[str]:
     out = []
     pyproject = root / "pyproject.toml"
     text = pyproject.read_text(encoding="utf-8", errors="replace") if pyproject.is_file() else ""
-    if "pytest" in text or (root / "pytest.ini").exists() or (root / "conftest.py").exists():
-        out.append("python3 -m pytest -q")
-    elif text or (root / "setup.py").exists():
-        if (root / "tests").is_dir():
-            out.append("python3 -m unittest discover -s tests")
+    uv = (root / "uv.lock").exists()
+    lock = (root / "uv.lock").read_text(encoding="utf-8", errors="replace") if uv else ""
+    has_pytest = "pytest" in text or 'name = "pytest"' in lock or (root / "pytest.ini").exists() \
+        or (root / "conftest.py").exists()
+    tests = root / "tests"
+    files = list(tests.rglob("test_*.py")) if tests.is_dir() else []
+    sources = [f.read_text(encoding="utf-8", errors="replace") for f in files[:50]]
+    # Plain `def test_...` functions are pytest tests: unittest would run none of them and pass.
+    bare = any(re.search(r"^def test_", src, re.M) for src in sources)
+    classes = any("unittest.TestCase" in src or "(TestCase)" in src for src in sources)
+    python = "uv run python" if uv else "python3"
+    if has_pytest:
+        out.append("uv run pytest -q" if uv else "python3 -m pytest -q")
+    elif bare:
+        out.append("uv run --with pytest pytest -q tests" if uv else "python3 -m pytest -q tests")
+    elif classes or ((text or (root / "setup.py").exists()) and files):
+        out.append(f"{python} -m unittest discover -s tests")
     if "ruff" in text:
-        out.append("ruff check .")
+        out.append("uv run ruff check ." if uv else "ruff check .")
     package = root / "package.json"
     if package.is_file():
         try:
