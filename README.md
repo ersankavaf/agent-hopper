@@ -119,8 +119,8 @@ flowchart TB
 
 ## ✨ Why agent-hopper
 
-- 📐 **Best practices, built in.** What Anthropic and OpenAI now advise for their coding agents is
-  the default here, not homework: see [Work you can check](#-work-you-can-check).
+- 📐 **Best practices, built in.** How coding agents work best is the default here, for every agent
+  you run, not homework: see [Work you can check](#-work-you-can-check).
 - 🎭 **Any agent, any role.** Name your own roles, pick the provider, model and effort for each, and
   say who hands work to whom, in one file, or let `configure` ask you.
 - 🔀 **Two opinions, not one.** Models from different companies make different mistakes, so they
@@ -172,12 +172,15 @@ full example is [examples/custom.toml](examples/custom.toml).
 
 ## ✅ Work you can check
 
-Both vendors now say the same thing: put the rules in the setup, not the prompt. Give the agent a
-goal and a check, review with fresh eyes against a written standard, refuse what cannot be undone,
-and run parallel work apart ([Claude Code best practices](https://code.claude.com/docs/en/best-practices),
-[Rethinking Claude Code best practices](https://claude.dev/blog/rethinking-claude-code-best-practices/),
-[Codex best practices](https://learn.chatgpt.com/guides/best-practices)). agent-hopper applies this
-by default, for every agent it starts, so you do not have to set it up in each CLI yourself:
+Coding agents do their best work when the rules live in the setup, not the prompt: a goal and a
+check, a fresh reviewer and a written standard, a refusal for what cannot be undone, parallel work
+kept apart. agent-hopper applies this by default to every agent it starts, Claude Code, Codex,
+Qwen Code, Antigravity and Muse Code alike, so you do not set it up in each CLI yourself. (Where it
+comes from: the agent makers' own guides, such as
+[Claude Code's](https://code.claude.com/docs/en/best-practices),
+[its update](https://claude.dev/blog/rethinking-claude-code-best-practices/) and
+[Codex's](https://learn.chatgpt.com/guides/best-practices).)
+
 
 - 🎯 **Done means something.** Every plan ends with *Done when*: the tests, commands and files that
   will show it works. Whoever does the work runs them and reports their output; what it could not
@@ -191,7 +194,8 @@ by default, for every agent it starts, so you do not have to set it up in each C
   with `file:line`, no style nits. No `REVIEW.md`? agent-hopper offers to draft one from your
   project's files, once.
 - 🛡️ **What cannot be undone is refused.** Force pushes, `reset --hard`, `git clean`, merges and
-  reading `.env` or your CLIs' sign-ins are denied in every session, even with full access.
+  reading `.env` or your CLIs' sign-ins are denied in every Claude Code session, even with full
+  access; the other CLIs keep to their own sandbox.
 - 🌳 **Parallel without stepping on each other.** Subtasks of a role with `isolation = "worktree"`
   each work in a git worktree of their own, and their changes come back as a patch.
 - 🩺 **`agent-hopper doctor`** looks at your AGENTS.md, CLAUDE.md, checks and review standard, and
