@@ -9,12 +9,18 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.3
+
 - Several sessions with a pair in one project. A new `agent-hopper` starts a new session and no
   longer wipes the one before it (it did: a second window reset the first one's pair). `-c` opens
   the only session, or lets you pick one; `--session NAME` opens one by name; `agent-hopper
   sessions` lists them, and `sessions forget NAME` drops one. Your existing conversation is the
   session "main". agent-hopper warns when another session is open in the same project, since both
   work on the same files.
+- The setup questions say plainly what they ask, what the answer is for and how to answer it
+  (test commands, the step limit, access, review rules, the partner).
+- `doctor` and `configure` suggest test commands that fit the project: `uv run` in a uv project,
+  and pytest for plain `def test_...` functions, which unittest would not run at all.
 
 ## 0.4.2
 

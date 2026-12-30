@@ -33,6 +33,17 @@ class DoctorTests(unittest.TestCase):
     def examine(self, extra: str = ""):
         return doctor.examine(config.parse(tomllib.loads(CFG + extra)), self.root)
 
+    def test_suggestions_fit_the_project(self):
+        (self.root / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+        (self.root / "uv.lock").write_text("version = 1\n")
+        (self.root / "tests").mkdir()
+        (self.root / "tests" / "test_model.py").write_text("def test_feet():\n    assert True\n")
+        self.assertEqual(doctor.suggested_checks(self.root), ["uv run --with pytest pytest -q tests"])
+        (self.root / "tests" / "test_model.py").write_text("import unittest\nclass T(unittest.TestCase):\n  pass\n")
+        self.assertEqual(doctor.suggested_checks(self.root), ["uv run python -m unittest discover -s tests"])
+        (self.root / "uv.lock").write_text('[[package]]\nname = "pytest"\n')
+        self.assertEqual(doctor.suggested_checks(self.root), ["uv run pytest -q"])
+
     def test_a_bare_project(self):
         (self.root / "package.json").write_text('{"scripts": {"test": "vitest", "lint": "eslint ."}}')
         found = self.examine()

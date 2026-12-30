@@ -270,7 +270,7 @@ def offer_checks(cfg: config_mod.Config, workdir: Path, ask=None, say=print) -> 
             except (EOFError, KeyboardInterrupt):
                 print()
                 return "none"
-    say(f"agent-hopper runs no checks after the {role}'s work, so whether it works rests on what the agents say.")
+    say(f"\nThe {role} has no test command yet, so agent-hopper cannot test the agents' work for you.")
     commands = wizard.ask_checks(ask, say, doctor.suggested_checks(workdir))
     if not commands:
         standards.remember_no(workdir, "checks")
