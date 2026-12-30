@@ -422,15 +422,116 @@ class TurnResult:
     shown: bool = False  # on_answer was called
 
 
-def pair_dir(workdir: Path, role: str = "lead") -> Path:
-    """Where a role's pair keeps its state. The lead's is .agent-hopper/pair/
-    (as before roles could have any name), other roles' under roles/<role>/."""
-    return Path(workdir) / PAIR_DIR / ("" if role == "lead" else f"roles/{role}")
+MAIN = "main"  # the session a project had before there could be several
+SESSION_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+
+def pair_dir(workdir: Path, role: str = "lead", session: str | None = None) -> Path:
+    """Where a role's pair keeps a conversation's state. The lead's main one is
+    .agent-hopper/pair/ (as before there could be several), other roles' under
+    roles/<role>/; every other session in sessions/<name>/ below that."""
+    base = Path(workdir) / PAIR_DIR / ("" if role == "lead" else f"roles/{role}")
+    return base if session in (None, MAIN) else base / "sessions" / session
+
+
+@dataclass
+class SessionInfo:
+    """One conversation with a role's pair, for `agent-hopper sessions` and -c."""
+    name: str
+    role: str
+    created: str = ""
+    used: str = ""
+    title: str = ""  # its first message
+    turns: int = 0
+    pid: int | None = None  # the CLI that has it open, while it does
+
+    @property
+    def open(self) -> bool:
+        if not self.pid:
+            return False
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+
+def _meta_path(workdir: Path, role: str, session: str) -> Path:
+    return pair_dir(workdir, role, session) / "session.json"
+
+
+def session_info(workdir: Path, role: str, session: str) -> SessionInfo | None:
+    """None: no such conversation."""
+    folder = pair_dir(workdir, role, session)
+    store = PairStore(workdir, role, session)
+    turns = store.turns()
+    try:
+        meta = json.loads(_meta_path(workdir, role, session).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = {}
+    if not meta and not turns and not store.state_path.exists():
+        return None
+    first = next((t.get("user", "") for t in turns if t.get("user")), "")
+    used = meta.get("used") or (turns[-1].get("at", "") if turns else "")
+    if not used and folder.exists():
+        used = datetime.fromtimestamp(folder.stat().st_mtime, UTC).isoformat(timespec="seconds")
+    return SessionInfo(session, role, meta.get("created", ""), used, " ".join(first.split())[:80], len(turns),
+                       meta.get("pid"))
+
+
+def sessions(workdir: Path, role: str = "lead") -> list[SessionInfo]:
+    """The role's conversations in this project, the last used first."""
+    folder = pair_dir(workdir, role) / "sessions"
+    names = [MAIN, *sorted(p.name for p in folder.iterdir() if p.is_dir())] if folder.is_dir() else [MAIN]
+    found = [i for n in names if (i := session_info(workdir, role, n))]
+    return sorted(found, key=lambda i: i.used, reverse=True)
+
+
+def new_session_name(workdir: Path, role: str = "lead") -> str:
+    taken = {i.name for i in sessions(workdir, role)}
+    if MAIN not in taken:
+        return MAIN
+    n = 2
+    while f"s{n}" in taken:
+        n += 1
+    return f"s{n}"
+
+
+def touch_session(workdir: Path, role: str, session: str, *, pid: int | None = None) -> None:
+    """Record that the conversation is used now (and by which CLI)."""
+    path = _meta_path(workdir, role, session)
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = {}
+    meta.setdefault("created", datetime.now(UTC).isoformat(timespec="seconds"))
+    meta.update(used=datetime.now(UTC).isoformat(timespec="microseconds"), pid=pid)  # orders sessions
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".session.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def forget_session(workdir: Path, role: str, session: str) -> bool:
+    import shutil
+    if session_info(workdir, role, session) is None:
+        return False
+    folder = pair_dir(workdir, role, session)
+    if session == MAIN:  # its folder also holds the other sessions: clear only its own files
+        for name in ("state.json", "turns.jsonl", "session.json", "checks.json"):
+            (folder / name).unlink(missing_ok=True)
+        for sub in ("inbox", "hooks", "plans"):
+            shutil.rmtree(folder / sub, ignore_errors=True)
+    else:
+        shutil.rmtree(folder, ignore_errors=True)
+    return True
 
 
 class PairStore:
-    def __init__(self, workdir: Path, role: str = "lead") -> None:
-        self.dir = pair_dir(workdir, role)
+    def __init__(self, workdir: Path, role: str = "lead", session: str | None = None) -> None:
+        self.dir = pair_dir(workdir, role, session)
         self.state_path, self.turns_path = self.dir / "state.json", self.dir / "turns.jsonl"
 
     def load_state(self) -> dict[str, Any]:
@@ -527,7 +628,7 @@ class Pair:
     def __init__(self, cfg: Config, providers: dict[str, Provider], opts: orchestrator.RunOptions, *,
                  on_notice: Notice | None = None, on_event: EventHook | None = None,
                  on_impl_event: Callable[..., None] | None = None, on_answer: Say | None = None,
-                 step_timeout: float = STEP_TIMEOUT, role: str = "lead") -> None:
+                 step_timeout: float = STEP_TIMEOUT, role: str = "lead", session: str | None = None) -> None:
         """The pair of `role` (any role with a partner). on_answer gets the
         pair's answer as soon as it is ready, before any implementation starts
         (whose progress then goes to on_impl_event)."""
@@ -536,13 +637,14 @@ class Pair:
             raise ValueError(f"[roles.{role}] has no partner")
         self.cfg, self.providers, self.opts = cfg, providers, opts
         self.role = role
+        self.session = session or MAIN  # which conversation with this pair (see sessions())
         self.lead = rc  # the role's config: the chair is its primary agent
         self.notice = on_notice or (lambda text: None)
         self.on_event = on_event or (lambda member, spec, event: None)
         self.on_impl_event = on_impl_event or (lambda spec, event: None)
         self.on_answer = on_answer or (lambda text: None)
         self.step_timeout = step_timeout
-        self.store = PairStore(opts.workdir, role)
+        self.store = PairStore(opts.workdir, role, self.session)
         limits = {"max_turns": rc.max_turns, "sandbox": rc.sandbox, "acceptance": rc.acceptance}
         self.a = Member("a", RoleConfig(role, rc.primary, list(rc.fallbacks), **limits))
         self.b = Member("b", RoleConfig(f"{role}-partner", rc.partner, list(rc.partner_fallbacks), **limits))
@@ -989,7 +1091,7 @@ class Pair:
         """Keep the agreed plan in the project's state folder, so work that is
         handed over or picked up later starts from it. Returns the prompt's line."""
         n = self.last.get("n") or 0
-        path = pair_dir(self.opts.workdir, self.role) / "plans" / f"turn-{n}.md"
+        path = pair_dir(self.opts.workdir, self.role, self.session) / "plans" / f"turn-{n}.md"
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"# Plan (turn {n})\n\n{plan.strip()}\n", encoding="utf-8")
