@@ -9,6 +9,8 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.2
+
 - `acceptance = "tests/acceptance"` on a role: tests you wrote first, which agents must make pass
   and may not change. Claude Code is refused edits there (also in its own CLI), every agent is told
   they are yours, and a change to them counts as a failing check that goes back to the agent.
