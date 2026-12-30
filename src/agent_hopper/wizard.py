@@ -169,10 +169,11 @@ STRENGTHS = (  # how strong a custom role's agent should be: picks the suggested
 )
 
 ACCESS_HELP = {
-    "read-only": "may read files, never change them",
-    "workspace-write": "may edit files in the project folder (asks before other commands)",
-    "full": "may run any command (tests, training, ffmpeg) without asking",
-    "auto": "may edit and run commands; Claude Code checks each risky one first (others: as workspace-write)",
+    "read-only": "they read files only and change nothing",
+    "workspace-write": "they edit files in this folder; Claude asks you before it runs a command",
+    "full": "they edit files and run any command without asking (tests, training, ffmpeg)",
+    "auto": "they edit files and run commands; Claude Code checks each risky command before it runs "
+            "(Codex: as workspace-write)",
 }  # in the order they are offered: "auto" came last, so the numbers people know stay
 
 
@@ -300,15 +301,16 @@ def pick_fallbacks(ask: Ask, say: Say, providers: dict[str, Provider],
 
 
 PARTNER_WHEN_HELP = [
-    ("always", "every request goes to both: the most second opinions, the most quota"),
-    ("auto", "recommended: the lead decides: small jobs alone, risky ones checked, hard ones thought through "
-             "together (Claude Code and Codex advise planning for complex work, not every message)"),
+    ("always", "every message goes to both models: the most thorough, and it uses the most quota"),
+    ("auto", "recommended: the lead decides for each message: small things alone, risky work checked by the "
+             "partner, hard problems thought through together"),
 ]
 MAX_TURNS = 200  # suggested turn limit for one headless Claude Code run: a long job, not a runaway one
 
 
 def _ask_when(ask: Ask, say: Say, name: str, old: RoleConfig | None) -> str:
-    return choose(ask, say, f"\nWhen should {name}'s partner join?", PARTNER_WHEN_HELP,
+    return choose(ask, say, f"\nShould every message go to both models, or should {name} decide when to bring in "
+                            "its partner?", PARTNER_WHEN_HELP,
                   old.partner_when if old else "always")
 
 
@@ -366,11 +368,12 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
 
     when = _ask_when(ask, say, "the lead", old_lead)
 
-    access = choose(ask, say, "\nWhat may they do in your project?",
+    access = choose(ask, say, "\nWhat may the agents do in this project?",
                     [(a, ACCESS_HELP[a]) for a in ACCESS_HELP], _access_default(old_lead, chair, partner))
     rounds_default = str(old_lead.critic_rounds if old_lead else 2)
     while True:
-        rounds = ask("\nHow many times may the partner send the work back for fixes? (1-10)", rounds_default).strip()
+        rounds = ask("\nWhen the partner finds problems in finished work, the lead fixes them and the partner looks "
+                     "again. How many such rounds at most? (1-10)", rounds_default).strip()
         if rounds.isdigit() and 1 <= int(rounds) <= 10:
             break
         say("  a number from 1 to 10, please")
@@ -401,10 +404,11 @@ def ask_max_turns(ask: Ask, say: Say, old: RoleConfig | None, *agents: AgentSpec
     if not any(a.provider == "claude" for a in agents):
         return old.max_turns if old else None
     default = str(old.max_turns) if old and old.max_turns else (str(MAX_TURNS) if old is None else "none")
-    say("\nA turn limit stops an unattended Claude Code run that goes round in circles; it does not apply in "
-        "the CLI you talk to. Answer 'none' for no limit.")
+    say("\nStep limit. When agent-hopper runs Claude Code on its own (not in the window you type in), it stops a "
+        "run after this many steps, so one that goes in circles does not use up your quota. 200 is plenty for "
+        "normal work. Type a number, or none for no limit.")
     while True:
-        answer = ask("Most turns for one run (1-1000)", default).strip().lower()
+        answer = ask("Steps at most", default).strip().lower()
         if answer in ("none", "-", "0"):
             return None
         if answer.isdigit() and 1 <= int(answer) <= 1000:
@@ -415,10 +419,15 @@ def ask_max_turns(ask: Ask, say: Say, old: RoleConfig | None, *agents: AgentSpec
 def ask_checks(ask: Ask, say: Say, default: list[str]) -> list[str]:
     """The commands agent-hopper runs itself after the work (checks.py)."""
     from .checks import split_command
-    say("\nYour tests and linters, which agent-hopper runs itself after each change, so that the work does not "
-        "rest on what an agent says about it. Separate commands with ';', or answer 'none'.")
+    say("\nHow do you run this project's tests? After the agents change files, agent-hopper runs this command "
+        "itself and sends any failure back to them, so that \"it works\" is shown, not just said.\n"
+        "Type the command as you would in a terminal, for example: uv run pytest -q\n"
+        "Several commands: put ; between them. No tests yet: type none (add them later with: "
+        "agent-hopper checks add \"<command>\").")
+    if default:
+        say("Suggested from your project's files (Enter accepts it): " + "; ".join(default))
     while True:
-        answer = ask("Checks", "; ".join(default) if default else "none").strip()
+        answer = ask("Test command", "; ".join(default) if default else "none").strip()
         if answer.lower() in ("", "none", "-"):
             return []
         commands = [c.strip() for c in answer.split(";") if c.strip()]
@@ -451,7 +460,7 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
               old: RoleConfig | None, suggest_checks: list[str] | None = None) -> RoleConfig:
     does = ""
     while not does:
-        does = ask(f"What does {name} do? (one sentence; the team picks roles by it)",
+        does = ask(f"What does {name} do? One sentence: the others hand it work by what this says",
                    (old.about if old else ROLES.get(name, ""))).strip()
     tier_default = {"lead": "strong", "mid": "medium", "simple": "light"}.get(name, "strong")
     strength = choose(ask, say, f"\nHow strong should {name}'s agent be?", [(v, d) for v, d, _ in STRENGTHS],

@@ -27,8 +27,10 @@ PREFS = Path(".agent-hopper") / "prefs.json"
 LIMIT = 4000  # characters of the standard given to a reviewer
 RISKY = ("migrations", "migrate", "auth", "security", "payments", "billing", "infra", "terraform", "deploy",
          ".github", "k8s", "helm", "secrets")
-QUESTION = ("This project has no review standard (REVIEW.md), so reviewers judge the work by taste. "
-            "Create one from current best practices?")
+QUESTION = ("Review rules: this project has no REVIEW.md, so when the partner checks the agents' work it goes "
+            "by its own judgement. agent-hopper can draft one from your project's files (what counts as a bug, what "
+            "proof a finding needs, what to leave out), and shows it to you before anything is written. "
+            "Draft one now?")
 
 
 def find(workdir: Path) -> Path | None:
@@ -177,11 +179,12 @@ def offer(workdir: Path, cfg: Config | None, ask: Callable[[str, str], str], say
         return False
     if ask(f"{QUESTION} [y/N]", "n").strip().lower() not in ("y", "yes"):
         remember_no(workdir)
-        say("Fine; agent-hopper will not ask again in this project. `agent-hopper review-guide` drafts one any time.")
+        say("OK, no REVIEW.md; agent-hopper will not ask again here. Later: run agent-hopper review-guide, or ask "
+            "your agents to write one.")
         return False
     text = draft(workdir, cfg)
     say("\n" + text)
-    if ask("Write this to REVIEW.md? You can edit it afterwards. [Y/n]", "y").strip().lower() in ("", "y", "yes"):
+    if ask("Save this as REVIEW.md? You can edit it afterwards. [Y/n]", "y").strip().lower() in ("", "y", "yes"):
         path = write(workdir, text)
         say(f"Wrote {path.name}. Reviewers read it from now on; commit it so the team does too.")
         return True
