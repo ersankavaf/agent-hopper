@@ -301,8 +301,10 @@ def pick_fallbacks(ask: Ask, say: Say, providers: dict[str, Provider],
 
 PARTNER_WHEN_HELP = [
     ("always", "every request goes to both: the most second opinions, the most quota"),
-    ("auto", "the lead decides: small jobs alone, risky ones checked, hard ones thought through together"),
+    ("auto", "recommended: the lead decides: small jobs alone, risky ones checked, hard ones thought through "
+             "together (Claude Code and Codex advise planning for complex work, not every message)"),
 ]
+MAX_TURNS = 200  # suggested turn limit for one headless Claude Code run: a long job, not a runaway one
 
 
 def _ask_when(ask: Ask, say: Say, name: str, old: RoleConfig | None) -> str:
@@ -365,8 +367,7 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
     when = _ask_when(ask, say, "the lead", old_lead)
 
     access = choose(ask, say, "\nWhat may they do in your project?",
-                    [(a, ACCESS_HELP[a]) for a in ACCESS_HELP],
-                    (old_lead.access if old_lead and old_lead.access else "workspace-write"))
+                    [(a, ACCESS_HELP[a]) for a in ACCESS_HELP], _access_default(old_lead, chair, partner))
     rounds_default = str(old_lead.critic_rounds if old_lead else 2)
     while True:
         rounds = ask("\nHow many times may the partner send the work back for fixes? (1-10)", rounds_default).strip()
@@ -374,14 +375,41 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
             break
         say("  a number from 1 to 10, please")
     checks = ask_checks(ask, say, list(old_lead.checks) if old_lead else list(suggest_checks or []))
+    max_turns = ask_max_turns(ask, say, old_lead, chair, partner)
 
     handover = current.handover if current else HandoverRules()
     used = dict.fromkeys(s.provider for s in [chair, partner, *lead_fallbacks, *partner_fallbacks])
     return Config(providers={n: (current.providers.get(n) if current and n in current.providers else None)
                              or ProviderSettings() for n in used},
                   roles={"lead": RoleConfig("lead", chair, lead_fallbacks, None, int(rounds), access, partner,
-                                            partner_fallbacks, partner_when=when, checks=checks)},
+                                            partner_fallbacks, partner_when=when, checks=checks,
+                                            max_turns=max_turns)},
                   handover=handover)
+
+
+def _access_default(old: RoleConfig | None, *agents: AgentSpec) -> str:
+    """A setting the user made stays. Otherwise "auto" where Claude Code works,
+    whose own default is auto mode now; elsewhere "workspace-write", as Codex
+    advises: start with the default permissions."""
+    if old and old.access:
+        return old.access
+    return "auto" if any(a.provider == "claude" for a in agents) else "workspace-write"
+
+
+def ask_max_turns(ask: Ask, say: Say, old: RoleConfig | None, *agents: AgentSpec) -> int | None:
+    """A turn limit for headless Claude Code runs, where one of the agents is Claude."""
+    if not any(a.provider == "claude" for a in agents):
+        return old.max_turns if old else None
+    default = str(old.max_turns) if old and old.max_turns else (str(MAX_TURNS) if old is None else "none")
+    say("\nA turn limit stops an unattended Claude Code run that goes round in circles; it does not apply in "
+        "the CLI you talk to. Answer 'none' for no limit.")
+    while True:
+        answer = ask("Most turns for one run (1-1000)", default).strip().lower()
+        if answer in ("none", "-", "0"):
+            return None
+        if answer.isdigit() and 1 <= int(answer) <= 1000:
+            return int(answer)
+        say("  a number from 1 to 1000, or none")
 
 
 def ask_checks(ask: Ask, say: Say, default: list[str]) -> list[str]:
@@ -449,13 +477,14 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
                                            current=old.partner_fallbacks if old else None, tier=tier,
                                            avoid=(partner.provider, primary.provider))
         when = _ask_when(ask, say, name, old)
+    agents = (primary, *([partner] if partner else []))
     access = choose(ask, say, f"\nWhat may {name} do in your project?",
-                    [(a, ACCESS_HELP[a]) for a in ACCESS_HELP],
-                    (old.access if old and old.access else "workspace-write"))
+                    [(a, ACCESS_HELP[a]) for a in ACCESS_HELP], _access_default(old, *agents))
     checks = [] if access == "read-only" else \
         ask_checks(ask, say, list(old.checks) if old else list(suggest_checks or []))
+    max_turns = ask_max_turns(ask, say, old, *agents)
     return RoleConfig(name, primary, fallbacks, None, old.critic_rounds if old else 2, access, partner,
-                      partner_fallbacks, does=does, partner_when=when, checks=checks)
+                      partner_fallbacks, does=does, partner_when=when, checks=checks, max_turns=max_turns)
 
 
 def custom(providers: dict[str, Provider], ask: Ask, say: Say, current: Config | None = None,

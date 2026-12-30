@@ -255,6 +255,23 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertEqual(lead.partner_when, "auto")
         self.assertIn("  pick a number from 1 to 2", said)
 
+    def test_with_claude_auto_access_and_a_turn_limit_are_suggested(self):
+        class ClaudeLike(FakeProvider):
+            name = "claude"
+
+        providers = {"claude": ClaudeLike(), "beta": OtherProvider()}
+        said = []
+        cfg = wizard.guided(providers, lambda prompt, default: default, said.append)
+        lead = cfg.roles["lead"]
+        self.assertEqual((lead.access, lead.max_turns, lead.partner_when), ("auto", 200, "always"))
+        self.assertTrue(any("auto  - recommended" in line for line in said))
+        kept = wizard.guided(providers, lambda prompt, default: default, said.append, current=cfg)
+        self.assertEqual((kept.roles["lead"].access, kept.roles["lead"].max_turns), ("auto", 200))
+        old = config.parse(tomllib.loads(config.render(cfg).replace('access = "auto"', 'access = "full"')
+                                         .replace("max_turns = 200\n", "")))
+        kept = wizard.guided(providers, lambda prompt, default: default, said.append, current=old)
+        self.assertEqual((kept.roles["lead"].access, kept.roles["lead"].max_turns), ("full", None))  # as it was
+
     def test_checks_are_asked_with_what_the_project_suggests(self):
         feed = iter([""] * 13)
         cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, lambda text: None,
