@@ -9,6 +9,11 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+- `agent-hopper configure` suggests what Claude Code and Codex now advise: `access = "auto"` where a
+  role uses Claude Code (Codex keeps `workspace-write`), a turn limit of 200 for unattended Claude
+  Code runs (`max_turns`), and it marks `partner_when = "auto"` as recommended; the default stays
+  `"always"`. What an existing setup file says is kept.
+
 ## 0.4.0
 
 - `partner_when = "auto"` on a role with a partner: you write your message as usual and the role

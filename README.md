@@ -5,7 +5,8 @@
 **The AI subscriptions you already pay for, working as one team.**
 
 Claude Code, Codex CLI and friends each take a role, think on their own in parallel,<br>
-and check each other's work before anything reaches you.
+and check each other's work before anything reaches you, with Claude Code's and Codex's<br>
+own best practices applied by default.
 
 [![test](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml)
 [![release](https://img.shields.io/github/v/release/ersankavaf/agent-hopper?color=blue)](https://github.com/ersankavaf/agent-hopper/releases/latest)
@@ -122,6 +123,8 @@ flowchart TB
   say who hands work to whom, in one file, or let `configure` ask you.
 - 🔀 **Two opinions, not one.** Models from different companies make different mistakes, so they
   catch each other's.
+- 📐 **Best practices, built in.** What Anthropic and OpenAI now advise for their coding agents is
+  the default here, not homework: see [Work you can check](#-work-you-can-check).
 - 🔋 **Never stuck on a quota.** When one subscription runs low, the work moves on with its context,
   and comes back later.
 - 🔐 **Your CLIs, your sign-ins.** Each agent is the provider's own unmodified CLI; agent-hopper
@@ -169,8 +172,12 @@ full example is [examples/custom.toml](examples/custom.toml).
 
 ## ✅ Work you can check
 
-agent-hopper follows the current Claude Code and Codex best practices for you, so a team you leave
-alone still delivers work that is shown to be right:
+Both vendors now say the same thing: put the rules in the setup, not the prompt. Give the agent a
+goal and a check, review with fresh eyes against a written standard, refuse what cannot be undone,
+and run parallel work apart ([Claude Code best practices](https://code.claude.com/docs/en/best-practices),
+[Rethinking Claude Code best practices](https://claude.dev/blog/rethinking-claude-code-best-practices/),
+[Codex best practices](https://learn.chatgpt.com/guides/best-practices)). agent-hopper applies this
+by default, for every agent it starts, so you do not have to set it up in each CLI yourself:
 
 - 🎯 **Done means something.** Every plan ends with *Done when*: the tests, commands and files that
   will show it works. Whoever does the work runs them and reports their output; what it could not
@@ -189,6 +196,10 @@ alone still delivers work that is shown to be right:
   each work in a git worktree of their own, and their changes come back as a patch.
 - 🩺 **`agent-hopper doctor`** looks at your AGENTS.md, CLAUDE.md, checks and review standard, and
   says what to fix.
+- ⚙️ **Sensible defaults in `configure`.** Claude Code roles get `access = "auto"` (its own default:
+  each risky command is checked first) and a turn limit for unattended runs; Codex keeps its
+  default sandbox; `partner_when = "auto"` is marked as recommended, so the second model thinks
+  along on complex work rather than on every message. Your existing settings are kept.
 
 ## 🧩 Works with
 
