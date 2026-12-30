@@ -166,3 +166,47 @@ def fingerprint(workdir: Path) -> str | None:
                 stat = (workdir / name).stat()
                 digest.update(f" {stat.st_size} {stat.st_mtime_ns}\n".encode())
     return digest.hexdigest()
+
+
+def head(workdir: Path) -> str | None:
+    """The commit the work starts from; None outside git or before a first commit."""
+    try:
+        res = subprocess.run(["git", "rev-parse", "HEAD"], cwd=workdir, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0:
+        return None
+    return res.stdout.strip() or None
+
+
+def changes(workdir: Path, base: str | None, limit: int = 8000) -> str:
+    """What the work changed, as git sees it, for a reviewer that runs
+    read-only and so cannot run git itself: the files, then as much of the
+    diff as fits. Empty outside git or when nothing changed."""
+    def git(*args: str) -> str:
+        try:
+            res = subprocess.run(["git", *args], cwd=workdir, capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return res.stdout.decode("utf-8", errors="replace") if res.returncode == 0 else ""
+
+    since = base or "HEAD"
+    if not git("rev-parse", "--verify", "--quiet", f"{since}^{{commit}}"):
+        return ""
+    skip = ":(exclude).agent-hopper"
+    stat = git("diff", "--stat", since, "--", ".", skip).rstrip()
+    new = [n for n in git("ls-files", "--others", "--exclude-standard", "--", ".", skip).splitlines() if n]
+    if not stat and not new:
+        return ""
+    lines = ["# What changed, from git (recorded by agent-hopper)", "",
+             f"Since commit {since[:12]}" + (" (where the work started)" if base else "") + ":", ""]
+    if stat:
+        lines += ["```", stat, "```", ""]
+    if new:
+        lines += ["New files: " + ", ".join(new[:40]) + (" …" if len(new) > 40 else ""), ""]
+    patch = git("diff", since, "--", ".", skip)
+    if patch:
+        cut = len(patch) > limit
+        lines += ["```diff", patch[:limit].rstrip(), "```"] + (["[… the diff goes on; read the files]"] if cut else [])
+    return "\n".join(lines).rstrip() + "\n"
+

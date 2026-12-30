@@ -172,7 +172,8 @@ ACCESS_HELP = {
     "read-only": "may read files, never change them",
     "workspace-write": "may edit files in the project folder (asks before other commands)",
     "full": "may run any command (tests, training, ffmpeg) without asking",
-}
+    "auto": "may edit and run commands; Claude Code checks each risky one first (others: as workspace-write)",
+}  # in the order they are offered: "auto" came last, so the numbers people know stay
 
 
 def choose(ask: Ask, say: Say, question: str, options: list[tuple[str, str]], default: str,
@@ -320,10 +321,10 @@ def _partner_default(others: dict[str, Provider], providers: dict[str, Provider]
 
 
 def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config | None = None,
-           quota: dict[str, QuotaReport | None] | None = None) -> Config:
+           quota: dict[str, QuotaReport | None] | None = None, suggest_checks: list[str] | None = None) -> Config:
     """The setup questions. `current` (the file being replaced) gives the
     defaults; `quota` (each provider's report, None: unknown) is shown next to
-    the subscriptions."""
+    the subscriptions; `suggest_checks`: test commands the project points to."""
     if not providers:
         raise ConfigError("no provider CLI is installed; install one first, such as Claude Code or Codex "
                           "(see: agent-hopper providers)")
@@ -364,7 +365,7 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
     when = _ask_when(ask, say, "the lead", old_lead)
 
     access = choose(ask, say, "\nWhat may they do in your project?",
-                    [(a, ACCESS_HELP[a]) for a in ACCESS_LEVELS],
+                    [(a, ACCESS_HELP[a]) for a in ACCESS_HELP],
                     (old_lead.access if old_lead and old_lead.access else "workspace-write"))
     rounds_default = str(old_lead.critic_rounds if old_lead else 2)
     while True:
@@ -372,15 +373,34 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
         if rounds.isdigit() and 1 <= int(rounds) <= 10:
             break
         say("  a number from 1 to 10, please")
+    checks = ask_checks(ask, say, list(old_lead.checks) if old_lead else list(suggest_checks or []))
 
     handover = current.handover if current else HandoverRules()
     used = dict.fromkeys(s.provider for s in [chair, partner, *lead_fallbacks, *partner_fallbacks])
     return Config(providers={n: (current.providers.get(n) if current and n in current.providers else None)
                              or ProviderSettings() for n in used},
                   roles={"lead": RoleConfig("lead", chair, lead_fallbacks, None, int(rounds), access, partner,
-                                            partner_fallbacks, partner_when=when,
-                                            checks=list(old_lead.checks) if old_lead else [])},
+                                            partner_fallbacks, partner_when=when, checks=checks)},
                   handover=handover)
+
+
+def ask_checks(ask: Ask, say: Say, default: list[str]) -> list[str]:
+    """The commands agent-hopper runs itself after the work (checks.py)."""
+    from .checks import split_command
+    say("\nYour tests and linters, which agent-hopper runs itself after each change, so that the work does not "
+        "rest on what an agent says about it. Separate commands with ';', or answer 'none'.")
+    while True:
+        answer = ask("Checks", "; ".join(default) if default else "none").strip()
+        if answer.lower() in ("", "none", "-"):
+            return []
+        commands = [c.strip() for c in answer.split(";") if c.strip()]
+        try:
+            for c in commands:
+                split_command(c)
+        except ValueError as exc:
+            say(f"  {exc}")
+            continue
+        return commands
 
 
 # ------------------------------------------------------------- your own team
@@ -430,7 +450,7 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
                                            avoid=(partner.provider, primary.provider))
         when = _ask_when(ask, say, name, old)
     access = choose(ask, say, f"\nWhat may {name} do in your project?",
-                    [(a, ACCESS_HELP[a]) for a in ACCESS_LEVELS],
+                    [(a, ACCESS_HELP[a]) for a in ACCESS_HELP],
                     (old.access if old and old.access else "workspace-write"))
     return RoleConfig(name, primary, fallbacks, None, old.critic_rounds if old else 2, access, partner,
                       partner_fallbacks, does=does, partner_when=when, checks=list(old.checks) if old else [])

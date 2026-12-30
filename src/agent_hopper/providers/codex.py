@@ -104,7 +104,9 @@ def _recommend(models: list[ModelInfo], tier: str) -> Recommendation | None:
 
 # request.access -> Codex sandbox. `codex exec` never prompts for approval;
 # commands the sandbox does not allow simply fail.
-_SANDBOX = {"read-only": "read-only", "workspace-write": "workspace-write", "full": "danger-full-access"}
+# "auto" has no own mode here: Codex's sandbox already decides what a command may reach.
+_SANDBOX = {"read-only": "read-only", "workspace-write": "workspace-write", "auto": "workspace-write",
+            "full": "danger-full-access"}
 
 
 def _toml_str(text: str) -> str:
@@ -132,6 +134,7 @@ def mcp_flags(servers) -> list[str]:
 _INTERACTIVE_ACCESS = {
     "read-only": ["--sandbox", "read-only"],
     "workspace-write": ["--sandbox", "workspace-write"],
+    "auto": ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],  # it asks the user to go further
     "full": ["--sandbox", "danger-full-access", "--ask-for-approval", "never"],
 }
 

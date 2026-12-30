@@ -28,8 +28,10 @@ from typing import Any
 from .quota import QuotaReport
 
 # How much the agent may touch. Each provider maps these onto its own CLI's
-# permission flags; see the provider modules for the exact mapping.
-ACCESS_LEVELS = ("read-only", "workspace-write", "full")
+# permission flags; see the provider modules for the exact mapping. "auto":
+# edits and commands, with the CLI's own safety check on risky actions (Claude
+# Code's auto mode); providers without one treat it as workspace-write.
+ACCESS_LEVELS = ("read-only", "workspace-write", "auto", "full")
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,9 @@ class RunRequest:
     system_prompt: str | None = None  # appended to the provider's own system prompt
     timeout: float | None = None  # seconds for the whole run
     mcp_servers: list[McpServer] = field(default_factory=list)
+    max_turns: int | None = None  # the most agent turns of this run, where the CLI can limit them
+    sandbox: bool = False  # run shell commands in the CLI's OS-level sandbox, where it has one
+    deny: tuple[str, ...] = ()  # actions the CLI must refuse, in Claude Code's permission-rule syntax
 
     def __post_init__(self) -> None:
         if self.access not in ACCESS_LEVELS:
@@ -97,6 +102,7 @@ class RunResult:
     quota: QuotaReport | None = None  # latest quota seen during the run, if any
     exit_code: int | None = None
     duration_s: float = 0.0
+    denied: list[str] = field(default_factory=list)  # actions the CLI refused (permission rules, auto mode)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

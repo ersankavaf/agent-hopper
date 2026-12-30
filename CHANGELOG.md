@@ -29,6 +29,36 @@ no longer be read, and the release notes say how to update it.
   it approved, asked for changes, and whether files and your `checks` changed afterwards, plus the
   tokens it used. It is recorded as you work, from now on, and runs no model.
 - Long command output in logs and notes keeps its end, where the result is, and not only its start.
+- Done means something: every plan the pair agrees on ends with *Done when*, the checks that will
+  show it works, and whoever does the work runs them and reports their output, calling what it
+  could not check "not verified". The agreed plan is kept in `.agent-hopper/pair/plans/`, so work
+  that is handed over starts from it.
+- In the lead's own CLI, failing `checks` send the lead back to work up to three times per message
+  (was once), and then you are told.
+- Reviewers (partner and critic) get the project's review standard, `REVIEW.md`, and what changed
+  according to git, with the diff, which a read-only reviewer cannot run itself. They are asked for
+  `file:line` evidence, to name a mistake that repeats, and for five minor points at most.
+- No `REVIEW.md`? `agent-hopper configure` and the first `agent-hopper` in a project with reviewers
+  offer to draft one from the project's own files, once. `agent-hopper review-guide` drafts one any
+  time (`--write` saves it). No model is run for it.
+- `[safety]`: every Claude Code session agent-hopper starts refuses force pushes, `git reset --hard`,
+  `git clean`, merges and reading `.env`, SSH and cloud keys and the CLIs' own sign-ins, whatever
+  its permission mode. `deny = [...]` adds rules of your own, `guard = false` turns them off. A
+  refused action is reported.
+- `access = "auto"`: Claude Code's auto mode, between `workspace-write` and `full`.
+- `max_turns` and `sandbox = true` on a role: a turn limit for headless Claude Code runs, and Claude
+  Code's OS-level sandbox for shell commands.
+- `isolation = "worktree"` on a role: its subtasks work in a git worktree of their own, up to
+  `[safety] max_parallel` (3) at once, and their changes are applied back as a patch; one that no
+  longer applies is kept on a branch. `.worktreeinclude` names ignored files they need.
+- Subtasks in the project folder itself now really run one at a time, also when they are asked for
+  at once.
+- After two fixes that did not satisfy the reviewer, the next one starts in a new session, told
+  what was tried.
+- `agent-hopper doctor` checks how a project is set up for agents: AGENTS.md (and whether CLAUDE.md
+  imports it), test commands, `checks`, `REVIEW.md`, worktrees and safety, and says what to fix.
+- `agent-hopper stats --lessons` lists what reviewers keep finding, to turn into tests, lint rules
+  or `REVIEW.md` lines.
 
 ## 0.3.0
 

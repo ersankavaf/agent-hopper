@@ -108,6 +108,11 @@ class PairTests(unittest.TestCase):
         self.assertIn("Check the result", check.prompt)  # the outcome, not the code
         self.assertIn("Added --verbose; tests pass.", check.prompt)
         self.assertIn("the commands you ran", work.prompt)  # the doer leaves evidence to check
+        self.assertIn('run every check under "Done when"', work.prompt)
+        plan = self.workdir / ".agent-hopper" / "pair" / "plans" / "turn-1.md"
+        self.assertIn("Add --verbose to cli.py", plan.read_text())  # kept for whoever continues the work
+        self.assertIn(str(plan), work.prompt)
+        self.assertIn("done when:", a.requests[0].prompt)  # each proposal says how to see that it works
         self.assertEqual(self.answers[0], "We add --verbose.")  # shown before the work started
         self.assertIn("Added --verbose; tests pass.", result.answer)
         # Then both look at the results and each gives its own reading.

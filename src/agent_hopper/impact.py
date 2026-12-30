@@ -226,3 +226,30 @@ def render(events: list[dict[str, Any]], *, detail: bool = False) -> str:
     lines += ["A check that fails also goes to the agent that did the work, so a fix is not the reviewer's alone.",
               "Changes that no check covers: read them with --list and judge for yourself."]
     return "\n".join(lines)
+
+
+_PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w-]+\.[A-Za-z][\w]{0,9})(?::\d+)?")
+
+
+def lessons(events: list[dict[str, Any]], *, recent: int = 12) -> str:
+    """What reviewers keep finding: the files their issues name most often,
+    and the latest issues. Runs no model; the user turns what repeats into a
+    test, a lint rule or a line in REVIEW.md."""
+    issues = [(item.at, i) for item in items(events) for i in item.issues]
+    if not issues:
+        return ("No review has asked for changes in this project yet, so there is nothing to learn from. "
+                "agent-hopper records it whenever a partner or critic checks finished work.")
+    counts: dict[str, int] = {}
+    for _, text in issues:
+        for path in dict.fromkeys(m.group(1) for m in _PATH.finditer(text)):
+            counts[path] = counts.get(path, 0) + 1
+    lines = [f"{len(issues)} issue(s) raised by reviewers in this project.", ""]
+    repeated = sorted(((n, p) for p, n in counts.items() if n > 1), reverse=True)[:10]
+    if repeated:
+        lines += ["Files that reviews keep coming back to:", ""] + [f"  {n:>3}  {p}" for n, p in repeated] + [""]
+    lines += [f"The latest {min(recent, len(issues))}:", ""]
+    lines += [f"  {at[:10]}  {' '.join(text.split())[:200]}" for at, text in issues[-recent:]]
+    lines += ["", "What comes up again is worth more than one fix: turn it into a test or a check (checks = [...]),",
+              "a lint rule, or a line in REVIEW.md, so it is caught before a reviewer has to say it."]
+    return "\n".join(lines)
+

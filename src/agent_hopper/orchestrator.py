@@ -103,7 +103,7 @@ def run_role(cfg: Config, role_name: str, task: str, *, providers: dict[str, Pro
     runner = ReviewedRunner(role, cfg.handover, providers, workdir=opts.workdir, access=access,
                             timeout=opts.timeout, poll_interval=opts.poll_interval, system_prompt=system,
                             mcp_servers=servers, on_event=on_event, on_notice=on_notice,
-                            on_session=on_session)
+                            on_session=on_session, safety=cfg.safety)
     try:
         reviewed = runner.run(task, prompt=prompt, resume=resume, review=(review or True) if opts.review else False,
                               critic_prompt=critic_prompt, fresh_prompt=fresh_prompt)

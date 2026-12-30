@@ -13,7 +13,8 @@ background:
   recorded: the lead decides whether its partner joins and calls partner_start
   itself ("pair:" sends a message to both all the same).
 - when a turn changed files, the Stop hook runs the role's `checks`; a failing
-  one sends the lead back to work once.
+  one sends the lead back to work, up to CHECK_TRIES times per message, and
+  then tells the user that they still fail.
 - an MCP server (`agent-hopper mcp-pair`) gives the lead its partner as tools:
     partner_proposal  wait for and read the partner's independent proposal
     partner_discuss   send it the lead's proposal or critique; get its reply
@@ -45,7 +46,7 @@ from typing import Any
 
 from . import checks as checks_mod
 from . import config as config_mod
-from . import impact, mcpserver, orchestrator, proc
+from . import impact, mcpserver, orchestrator, proc, standards
 from . import run as run_mod
 from . import status as status_mod
 from .config import AgentSpec, Config
@@ -58,6 +59,7 @@ TOOLS = ("partner_proposal", "partner_discuss", "partner_check", "partner_start"
 SOLO_PREFIX = "solo:"
 PAIR_PREFIX = "pair:"
 CHECK_BUDGET = 540.0  # seconds for all checks in the Stop hook; both CLIs stop a hook after 600
+CHECK_TRIES = 3  # times failing checks send the lead back to work on one message, before the user is told
 HOOK_DIR = Path(".agent-hopper") / "pair" / "hooks"  # the lead's; see hook_dir() for any role
 INBOX = Path(".agent-hopper") / "pair" / "inbox"  # the lead's; see inbox_dir()
 WAIT_LIMIT = 3600.0
@@ -92,12 +94,15 @@ Then call `partner_proposal` to read your partner's independent proposal.
 wrong. It replies with its critique and its revised position. Discuss once more only if you still disagree on \
 something that matters.
 4. Answer the user: your joint recommendation, the alternatives and their trade-offs, where the two of you still \
-differ (put your partner's view as fairly as your own), and what the user has to decide.
+differ (put your partner's view as fairly as your own), and what the user has to decide. When there is work, say \
+what done means: the checks that will show it is right (tests, commands and their expected output, files to look at).
 5. The work: when the user asked for work (code, commands, tests, videos, ...), you both agree, and nothing is \
-left for the user to choose, do it yourself, now. Otherwise ask the user first.
+left for the user to choose, do it yourself, now. Otherwise ask the user first. For work with more than a few \
+steps, first write the plan and its checks to {plans}/<short-name>.md and tick each step off as you finish it, so \
+that whoever continues after a handover knows where you stood.
 6. After the work, call `partner_check` with a report your partner can verify: what you changed, the commands you \
-ran with the key lines of their output, the files the work produced (videos, logs, metrics) with their paths, and \
-the risky parts. Your partner checks the result itself and gives its own reading of the results. Fix the real \
+ran with the key lines of their output (each check from step 4 with its result; one you could not run is "not \
+verified"), the files the work produced (videos, logs, metrics) with their paths, and the risky parts. Your partner checks the result itself and gives its own reading of the results. Fix the real \
 problems it finds; when it is wrong, leave the work as it is and answer with your evidence (partner_discuss). Look at the results yourself too, then tell the user both readings: what the results show, \
 where you differ, and what to do next.
 
@@ -231,7 +236,10 @@ def server_spec(config_path: Path, workdir: Path, front: str, max_access: str | 
 def instructions(pair: Pair, front: Member, *, hooks: bool, catch_up: str = "") -> str:
     partner = pair.other(front)
     auto = pair.lead.partner_when == "auto"
+    from .pair import pair_dir
+    plans = (pair_dir(Path("."), pair.role) / "plans").as_posix()
     text = LEAD_INSTRUCTIONS.format(title=title(pair.cfg, pair.role), partner=partner.name, server=SERVER_NAME,
+                                    plans=plans,
                                     start_rule=START_AUTO if auto else START_HOOK if hooks else START_TOOL,
                                     note_rule="" if hooks else NOTE_RULE)
     from . import delegate as delegate_mod
@@ -261,6 +269,7 @@ def on_prompt(pair: Pair, front_key: str, payload: dict[str, Any]) -> dict[str, 
                              **({"asked": False} if auto else {})})
     if pair.lead.checks:
         _save_checks(pair, start=checks_mod.fingerprint(pair.opts.workdir))
+    _save_checks(pair, base=checks_mod.head(pair.opts.workdir))  # what partner_check compares the work with
     pair.reload()
     if isinstance(payload.get("session_id"), str) and payload["session_id"]:
         front.session = payload["session_id"]
@@ -320,8 +329,9 @@ def _save_checks(pair: Pair, **fields: Any) -> None:
 
 def _check_turn(pair: Pair, *, again: bool, codes: dict[str, int | None]) -> dict[str, Any]:
     """Run the role's checks when this turn changed files. A failing one keeps
-    the lead working, once per message; after that the user is told. codes:
-    gets each check's exit code, as far as it is known."""
+    the lead working, up to CHECK_TRIES times per message; after that the user
+    is told. codes: gets each check's exit code, as far as it is known.
+    again: the CLI says this stop already follows a blocked one."""
     commands, workdir = pair.lead.checks, pair.opts.workdir
     if not commands or pair.lead.access == "read-only":
         return {}
@@ -340,11 +350,17 @@ def _check_turn(pair: Pair, *, again: bool, codes: dict[str, int | None]) -> dic
             _save_checks(pair, passed=checks_mod.fingerprint(workdir))
             return {}
         return {"systemMessage": f"agent-hopper: {summary}"}
-    if again:
-        return {"systemMessage": f"agent-hopper: checks still fail: {summary}"}
+    turn = turns[-1]["n"] if turns else 0
+    blocked = known.get("blocked") if isinstance(known.get("blocked"), list) else []
+    tries = blocked[1] if again and len(blocked) == 2 and blocked[0] == turn else 0
+    if tries >= CHECK_TRIES:
+        return {"systemMessage": f"agent-hopper: the checks still fail after {tries} tries: {summary}. "
+                                 "Look at them before you rely on this work."}
+    _save_checks(pair, blocked=[turn, tries + 1])
     return {"decision": "block", "reason":
-            checks_mod.report(results) + "\nFix what your work broke, then finish. If a check failed before your "
-            "work too and has nothing to do with it, leave it and tell the user, with the evidence."}
+            checks_mod.report(results) + f"\nFix what your work broke, then finish (try {tries + 1} of "
+            f"{CHECK_TRIES}). If a check failed before your work too and has nothing to do with it, leave it and "
+            "tell the user, with the evidence."}
 
 
 def _context(text: str) -> dict[str, Any]:
@@ -554,8 +570,10 @@ class Desk:
                 _save_checks(self.pair, passed=checks_mod.fingerprint(self.opts.workdir))
             evidence = checks_mod.report(results) + "\n"
             report += "\n\n" + evidence
+        if changed := checks_mod.changes(self.opts.workdir, _load_checks(self.pair).get("base")):
+            report += "\n\n" + changed
         # A new session: where it helped to make the plan, it would tend to defend it.
-        context = self.pair.context(self.partner, turns[:-1], fresh=True)
+        context = standards.review_section(self.opts.workdir) + self.pair.context(self.partner, turns[:-1], fresh=True)
         if self.verdict and turns and self.verdict_turn == turns[-1]["n"]:
             context += (f"# Your last check of this work\n\n{self.verdict}\n\nSee whether those problems are gone. "
                         "If your partner shows that one was wrong, drop it.\n\n")

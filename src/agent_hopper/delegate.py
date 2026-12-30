@@ -10,13 +10,16 @@ its CLI.
 A delegated subtask runs as a full role chain (HandoverRunner), so it gets
 the role's own provider/model/effort and automatic handover; a role with a
 partner runs it as a pair. A subtask's role may delegate further, to its own
-`delegates_to` (config check refuses circles). Subtasks run one at a time:
-they share the working directory, and parallel edits would clash. Progress is
-logged to <workdir>/.agent-hopper/logs/.
+`delegates_to` (config check refuses circles). Subtasks in the project folder
+run one at a time: parallel edits would clash. A role with isolation =
+"worktree" works in a git worktree of its own instead (worktree.py), so up to
+[safety] max_parallel of its subtasks run at once. Progress is logged to
+<workdir>/.agent-hopper/logs/.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 from collections.abc import Callable
@@ -28,6 +31,7 @@ from . import config as config_mod
 from . import mcpserver, proc
 from . import run as run_mod
 from . import status as status_mod
+from . import worktree as worktree_mod
 from .run import ERROR, MESSAGE, TOOL_CALL, McpServer
 from .sessions import RESUME_NOTE, SessionStore, cut_off_session
 
@@ -61,6 +65,7 @@ def delegator_instructions(cfg: config_mod.Config, role: str) -> str:
     for r in roles:
         rc = cfg.roles[r]
         can = {"read-only": "can only read files", "workspace-write": "can edit files but cannot run commands",
+               "auto": "can edit files and run commands; risky ones are checked first",
                "full": "can edit files and run shell commands (e.g. ffmpeg, tests)"}
         access = can.get(config_mod.effective_access(rc.access, None), "")
         pair = f", with {rc.partner.describe()} as a pair that checks the result" if rc.partner else ""
@@ -70,7 +75,7 @@ def delegator_instructions(cfg: config_mod.Config, role: str) -> str:
         "Rules for delegating:",
         "- The other agent does not see this conversation. Write a self-contained task: goal, exact files "
         "and paths, constraints, and how to know it is done.",
-        "- Subtasks run one at a time in the same working directory.",
+        *_parallel_rules(cfg, roles),
         "- Check the result yourself before relying on it. Delegate again or fix it if it is wrong.",
         "- Do not delegate work that is faster to do yourself than to describe.",
         "- Set continue to true for a follow-up to a role's previous subtask, or to resume a subtask that "
@@ -79,13 +84,26 @@ def delegator_instructions(cfg: config_mod.Config, role: str) -> str:
     return "\n".join(lines)
 
 
+def _parallel_rules(cfg: config_mod.Config, roles: list[str]) -> list[str]:
+    isolated = [r for r in roles if cfg.roles[r].isolation == "worktree"]
+    if not isolated:
+        return ["- Subtasks run one at a time in the same working directory."]
+    return [f"- Subtasks for {', '.join(isolated)} each work in a copy of the project (a git worktree) and can run at "
+            f"the same time, up to {cfg.safety.max_parallel} at once: call {TOOL} several times at once for subtasks "
+            "that do not depend on each other. Their changes are applied to the project when each one is done; "
+            "the report says if one could not be.",
+            "- Subtasks for the other roles run one at a time in the project folder itself."]
+
+
 PARENT_JOB_ENV = "AGENT_HOPPER_PARENT_JOB"
 
 
 def server_spec(config_path: Path, workdir: Path, max_access: str | None = None,
-                parent_job: str | None = None, role: str = "lead") -> McpServer:
+                parent_job: str | None = None, role: str = "lead", subtask: str | None = None) -> McpServer:
     """How to launch this module as the MCP server of `role`'s agent.
-    max_access: the run's --access, a ceiling for every subtask (None: roles use their own level)."""
+    max_access: the run's --access, a ceiling for every subtask (None: roles use their own level).
+    subtask: the subtask the server runs in (SUBTASK_ENV), given to it directly:
+    subtasks of several roles can run at once in one process."""
     command, *prefix = proc.self_command()
     pythonpath = proc.self_pythonpath()
     return McpServer(
@@ -95,7 +113,8 @@ def server_spec(config_path: Path, workdir: Path, max_access: str | None = None,
               "--cwd", str(Path(workdir).resolve()), "--role", role,
               *(("--max-access", max_access) if max_access else ())),
         env=(*((("PYTHONPATH", pythonpath),) if pythonpath else ()),
-             *(((PARENT_JOB_ENV, parent_job),) if parent_job else ())),
+             *(((PARENT_JOB_ENV, parent_job),) if parent_job else ()),
+             *(((SUBTASK_ENV, subtask),) if subtask else ())),
         tools=(TOOL,),
     )
 
@@ -132,13 +151,39 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
     from .review import ReviewedRunner
 
     store = SessionStore(workdir)
+    # This server was started by a subtask's agent: that subtask's turn (slot) covers its own
+    # subtasks too, and waiting for another one would wait for itself.
+    nested = bool(os.environ.get(SUBTASK_ENV))
 
     def run_subtask(role: str, task: str, continue_previous: bool = False) -> tuple[bool, str]:
         os.environ[SUBTASK_ENV] = role  # inherited by every agent this subtask starts
-        providers = {}
         rc = cfg.roles[role]
-        if rc.partner:
-            return _pair_subtask(cfg, role, task, workdir, max_access)
+        isolated = rc.isolation == "worktree" and not rc.partner
+        turn = contextlib.nullcontext() if nested else \
+            worktree_mod.slot(workdir, isolated=isolated, limit=cfg.safety.max_parallel)
+        with turn:
+            if rc.partner:
+                return _pair_subtask(cfg, role, task, workdir, max_access)
+            if not isolated:
+                return _run(role, rc, task, continue_previous, workdir)
+            try:
+                wt = worktree_mod.Worktree.create(workdir, role)
+            except (worktree_mod.WorktreeError, OSError) as exc:
+                return False, (f"{role} subtask NOT started: it works in a git worktree of its own, and that could "
+                               f"not be made ({exc}). Do it yourself, or remove isolation from [roles.{role}].")
+            try:
+                ok, text = _run(role, rc, task, False, wt.path, note=continue_previous)
+                brought = wt.bring_back()
+            finally:
+                wt.remove()
+            head, _, body = text.partition("\n\n")
+            return ok, f"{head}\nIt worked in a worktree of its own. {brought}\n\n{body}"
+
+    def _run(role: str, rc: config_mod.RoleConfig, task: str, continue_previous: bool, where: Path,
+             note: bool = False) -> tuple[bool, str]:
+        """One subtask of a role without a partner, its agents working in `where`.
+        note: it was asked to continue, which a new worktree cannot."""
+        providers = {}
         for spec in [rc.primary, *rc.fallbacks]:
             if spec.provider not in providers:
                 try:
@@ -169,19 +214,24 @@ def make_subtask_runner(cfg: config_mod.Config, workdir: Path, max_access: str |
                 log.flush()
 
             access = config_mod.effective_access(rc.access, max_access)
-            log.write(f"» {role} access: {access}\n")
+            log.write(f"» {role} access: {access}" + (f", in the worktree {where}" if where != workdir else "") + "\n")
+            if note:
+                log.write("» it was asked to continue its previous session, but works in a new worktree: fresh\n")
             system, servers = None, []
             doer = providers.get(rc.primary.provider)
             if delegate_roles(cfg, role) and doer is not None and doer.supports_mcp:
                 system = delegator_instructions(cfg, role)
-                servers = [server_spec(cfg.path, workdir, max_access, parent_job=job.data["id"], role=role)]
+                servers = [server_spec(cfg.path, where, max_access, parent_job=job.data["id"], role=role,
+                                       subtask=role)]
                 log.write(f"» {role} can delegate to: {', '.join(delegate_roles(cfg, role))}\n")
-            runner = ReviewedRunner(rc, cfg.handover, providers, workdir=workdir, access=access,
+            runner = ReviewedRunner(rc, cfg.handover, providers, workdir=where, access=access,
                                     system_prompt=system, mcp_servers=servers,
-                                    on_event=on_event, on_notice=on_notice, on_session=on_session)
+                                    on_event=on_event, on_notice=on_notice, on_session=on_session,
+                                    safety=cfg.safety)
             resume = store.resume_for("subtasks", rc) if continue_previous else None
             prompt = None
-            cut = cut_off_session(workdir, rc, task, subtask=True)
+            # A session belongs to the folder it ran in, so one in a worktree cannot be picked up again.
+            cut = cut_off_session(workdir, rc, task, subtask=True) if where == workdir else None
             if cut and (resume is None or resume == cut):  # the cut-off subtask sent again
                 resume, prompt = cut, RESUME_NOTE + task
             if continue_previous or prompt:

@@ -144,6 +144,10 @@ class Provider(ABC):
         n = lambda key: int(usage.get(key) or 0)  # noqa: E731
         return {"input": n("input_tokens"), "cached": n("cache_read_input_tokens"), "output": n("output_tokens")}
 
+    # Whether interactive_command takes deny (permission rules the CLI must
+    # refuse) and sandbox (run shell commands in its OS-level sandbox) too.
+    supports_guard: bool = False
+
     def interactive_command(self, *, instructions: str, mcp_servers: list, model: str | None = None,
                             effort: str | None = None, status: StatusLine | None = None,
                             resume: str | None = None, session_id: str | None = None,

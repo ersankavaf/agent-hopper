@@ -389,7 +389,7 @@ class Chat:
                                     roles=", ".join(self.roles), message=message, default=default)
         runner = HandoverRunner(self.cfg.roles[config_mod.RECEPTIONIST], self.cfg.handover, self.providers,
                                 workdir=self.opts.workdir, access="read-only", timeout=180,
-                                on_notice=lambda t: None)
+                                on_notice=lambda t: None, safety=self.cfg.safety)
         chain = runner.run(prompt, resume=self.state.receptionist_session)
         for path in chain.handoffs:  # the receptionist's own handover notes are noise
             path.unlink(missing_ok=True)

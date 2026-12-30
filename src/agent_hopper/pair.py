@@ -130,9 +130,11 @@ then both think it through.
 
 Otherwise handle the message now. Answer, or, if the user asked for work, do it: change files and run commands, tests \
 and tools as needed, then check the result. If the user has something to choose first, ask instead of doing it. If the \
-work turns out harder than it looked before you have changed anything, you can still choose "discuss". If you did work, \
-end with a short report: what you changed, the commands you ran with the key lines of their output, and the files it \
-produced. End with one line of JSON, nothing after it:
+work turns out harder than it looked before you have changed anything, you can still choose "discuss". Before you change \
+anything, settle what done means: the check that will show the work is right (a test, a command and its expected \
+output, a file to look at). If you did work, end with a short report: what you changed, the commands you ran with the \
+key lines of their output, and the files it produced. Something you did not check with a command is "not verified": \
+say so. End with one line of JSON, nothing after it:
 {{"partner": "check" or "alone", "why": "<one short sentence, in the user's language>"}}
 """
 
@@ -142,7 +144,8 @@ DIRECT = """{context}# The user's message (to you alone)
 
 Handle it directly. Answer, or, if the user asks for work, do it yourself now: change files and run \
 commands, tests and tools as needed, then check the result. If you did work, end with a short report: \
-what you changed, the commands you ran with the key lines of their output, and the files it produced.
+what you changed, the commands you ran with the key lines of their output, and the files it produced. \
+Something you did not check with a command is "not verified": say so.
 """
 
 PROPOSE = """{context}# The user's message
@@ -157,6 +160,8 @@ Research what you need: read the code and docs, and run read-only checks. Do not
 Then write your answer in Markdown:
 - what the user wants, as you understand it
 - your proposal: what to do and why, concretely (files, steps)
+- done when: how anyone can see that it works (a test to run, a command and its expected output, a file to look \
+at), if there is work to do
 - alternatives worth considering, with their trade-offs
 - risks, and questions the user has to decide
 For small talk or a plain question, just answer briefly.
@@ -177,7 +182,8 @@ Then answer in Markdown: your recommendation and why, alternatives with trade-of
 user has to decide. For small talk or a plain question, just answer briefly.
 
 End with one line of JSON, nothing after it:
-{{"act": true or false, "plan": "<if act: a complete, self-contained implementation plan in English>"}}
+{{"act": true or false, "plan": "<if act: a complete, self-contained implementation plan in English, ending with \
+'Done when:' and the checks that will show it works>"}}
 - act: true only when the user asked for work to be done (code, commands, tests, videos, files) and \
 nothing is left for the user to choose.
 """
@@ -218,25 +224,29 @@ Sections:
 - **Alternatives**: other workable options and their trade-offs (leave out if there are none)
 - **Where we differ**: each side's view, put fairly, if you still disagree (leave out if you agree)
 - **Plan**: the concrete steps, if there is work to do
+- **Done when**: the checks that will show the work is right (tests, commands and their expected output, files to \
+look at), if there is work to do
 - **Questions for you**: what the user has to decide, if anything
 Present your partner's view as fairly as your own.
 
 End with one line of JSON, nothing after it:
-{{"next": "implement" or "ask_user", "plan": "<a complete, self-contained implementation plan in English>"}}
+{{"next": "implement" or "ask_user", "plan": "<a complete, self-contained implementation plan in English, ending \
+with 'Done when:' and the checks that will show it works>"}}
 - next: "implement" only when the user asked for this work, you both agree, and nothing is left \
 for the user to choose. Otherwise "ask_user": the user decides first.
 """
 
 IMPLEMENT = """The pair agreed on what to do, and the user asked for it. Do it now, all of it yourself: \
 change files, run commands, tests and tools such as ffmpeg as the plan needs. Follow the plan, check \
-the result (run the tests, look at the output files).
-
+the result (run the tests, look at the output files), and run every check under "Done when" before you report.
+{plan_file}
 Your partner will check the result, not read all of your code, so end with a report it can verify:
 - what you did, and the files you changed
 - the commands you ran (tests, scripts, ffmpeg, ...) and the key lines of their output
 - the files the work produced (videos, images, logs, metrics), with their paths
 - what is risky or unusual, and where in the code it is
 - how to check that it works
+- each "Done when" check with its result; one you could not run is "not verified", with the reason
 
 Write the report in the language of the user's message:
 
@@ -251,13 +261,16 @@ RESULT_REVIEW = """Your partner has done the work described below. Check the res
 fix anything yourself and do not change any files.
 
 Judge the outcome, not the code style:
-- Does the result do what the task says?
+- Does the result do what the task says, and does it pass the plan's "Done when" checks? A claim without the \
+command and its output is not evidence.
 - Look at the evidence yourself: the files it produced (videos, images, logs, metrics), and the \
 test and command output. Run quick read-only checks where that helps. The report may be incomplete \
 or wrong.
 - Read the code only where it matters: tricky logic, risky changes, or where the result looks wrong.
-- For each problem say where it is and how to see it: the command or input, and the wrong result. If you could \
-not confirm it, say that too.
+- For each problem say where it is (file:line, or the output file) and how to see it: the command or input, and the \
+wrong result. If you could not confirm it, say that too. When the same mistake is in several places, say so, so \
+that the fix covers all of them.
+- Skip style and extras the task did not ask for. Mark minor points "minor:", and give five of them at most.
 
 Reply with JSON only, no other text:
 {{"verdict": "approve" or "revise", "issues": ["<specific, actionable problem with the result>", ...]}}
@@ -528,8 +541,9 @@ class Pair:
         self.on_answer = on_answer or (lambda text: None)
         self.step_timeout = step_timeout
         self.store = PairStore(opts.workdir, role)
-        self.a = Member("a", RoleConfig(role, rc.primary, list(rc.fallbacks)))
-        self.b = Member("b", RoleConfig(f"{role}-partner", rc.partner, list(rc.partner_fallbacks)))
+        limits = {"max_turns": rc.max_turns, "sandbox": rc.sandbox}
+        self.a = Member("a", RoleConfig(role, rc.primary, list(rc.fallbacks), **limits))
+        self.b = Member("b", RoleConfig(f"{role}-partner", rc.partner, list(rc.partner_fallbacks), **limits))
         self.main = self.a  # who does the work; the other one is the second mind
         self.last: dict[str, Any] = {}  # the last turn's full discussion, for /details
         self._last_text: dict[str, str] = {}
@@ -612,7 +626,7 @@ class Pair:
         runner = HandoverRunner(m.chain, self.cfg.handover, self.providers, workdir=self.opts.workdir,
                                 access=access, timeout=self.step_timeout, poll_interval=self.opts.poll_interval,
                                 system_prompt=system, on_event=lambda spec, event: self.on_event(m, spec, event),
-                                on_notice=lambda text: None)
+                                on_notice=lambda text: None, safety=self.cfg.safety)
         resume = (m.spec, m.session) if m.spec and m.session else None
         self._last_text.pop(m.key, None)
         chain = runner.run(prompt, prompt=prompt, resume=resume, fresh_prompt=fresh_prompt)
@@ -938,7 +952,8 @@ class Pair:
         resume = (doer_spec, doer.session) if doer.session else None
         _, reviewed = orchestrator.run_role(cfg, self.role, task, providers=self.providers, opts=self.opts,
                                             on_event=self.on_impl_event, on_notice=self.notice,
-                                            prompt=IMPLEMENT.format(plan=plan, message=_quote(message)),
+                                            prompt=IMPLEMENT.format(plan=plan, message=_quote(message),
+                                                                    plan_file=self._plan_file(plan)),
                                             resume=resume,
                                             critic_prompt=RESULT_REVIEW)
         session = orchestrator.last_session(reviewed)
@@ -957,6 +972,19 @@ class Pair:
         if evidence := checks_mod.report(reviewed.checks):
             seen += "\n\n" + evidence
         self._debrief(result, seen, message)
+
+    def _plan_file(self, plan: str) -> str:
+        """Keep the agreed plan in the project's state folder, so work that is
+        handed over or picked up later starts from it. Returns the prompt's line."""
+        n = self.last.get("n") or 0
+        path = pair_dir(self.opts.workdir, self.role) / "plans" / f"turn-{n}.md"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"# Plan (turn {n})\n\n{plan.strip()}\n", encoding="utf-8")
+        except OSError:
+            return ""
+        return (f"\nThe plan is also in {path}. For work with more than a few steps, tick each step off there "
+                "(\"- [x]\") as you finish it, so that whoever continues after a handover knows where you stood.\n")
 
     # ------------------------------------------------------------ results
 

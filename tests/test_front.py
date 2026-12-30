@@ -238,9 +238,14 @@ class FrontTests(unittest.TestCase):
         out = self.stop()
         self.assertEqual(out["decision"], "block")
         self.assertIn("exit code 1", out["reason"])
-        again = self.stop(stop_hook_active=True)  # once per message, then the user is told
+        self.assertIn("try 1 of 3", out["reason"])
+        for n in (2, 3):  # up to three tries per message, then the user is told
+            out = self.stop(stop_hook_active=True)
+            self.assertIn(f"try {n} of 3", out["reason"])
+        again = self.stop(stop_hook_active=True)
         self.assertNotIn("decision", again)
-        self.assertIn("still fail", again["systemMessage"])
+        self.assertIn("still fail after 3 tries", again["systemMessage"])
+        self.assertEqual(self.stop()["decision"], "block")  # a new stop, not one that follows a block: try 1 again
         (self.workdir / "a.py").write_text("good")
         self.assertEqual(self.stop(), {})
         self.assertIn("passed", PairStore(self.workdir).turns()[-1]["checks"])

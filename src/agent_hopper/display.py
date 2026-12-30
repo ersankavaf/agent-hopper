@@ -115,7 +115,7 @@ def agent_text(spec, stream: TextIO | None = None) -> str:
 
 
 def access_tag(access: str, stream: TextIO | None = None) -> str:
-    color = {"read-only": GREEN, "workspace-write": BLUE, "full": YELLOW}.get(access, GRAY)
+    color = {"read-only": GREEN, "workspace-write": BLUE, "auto": BLUE, "full": YELLOW}.get(access, GRAY)
     return f"{icon('unlock' if access == 'full' else 'lock', stream)} " + style(access, color, stream=stream)
 
 

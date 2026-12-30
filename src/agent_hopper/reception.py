@@ -57,6 +57,7 @@ def instructions(cfg: Config) -> str:
         rc = cfg.roles[r]
         access = config_mod.effective_access(rc.access, None)
         can = {"read-only": "reads only", "workspace-write": "edits files, no shell",
+               "auto": "edits files and runs commands; risky ones are checked first",
                "full": "edits files and runs shell commands such as ffmpeg"}[access]
         pair = f" with {rc.partner.describe()} as a pair" if rc.partner else ""
         lines.append(f"- {r}: {rc.about} ({rc.primary.describe()}{pair}; {can})")

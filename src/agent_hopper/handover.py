@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .config import AgentSpec, Config, HandoverRules, RoleConfig
+from .config import AgentSpec, Config, HandoverRules, RoleConfig, Safety
 from .providers.base import Provider
 from .quota import QuotaReport
 from .run import ERROR, MESSAGE, QUOTA, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, RunRequest, RunResult
@@ -358,8 +358,10 @@ class HandoverRunner:
                  poll_interval: float = 60.0, wrap_up_timeout: float = 300.0, system_prompt: str | None = None,
                  mcp_servers: list | None = None,
                  on_event: EventHook | None = None, on_notice: NoticeHook | None = None,
-                 on_session: SessionHook | None = None) -> None:
+                 on_session: SessionHook | None = None, safety: Safety | None = None) -> None:
+        """safety: what the agents are refused ([safety]; default: the guard rules)."""
         self.role, self.rules, self.providers = role, rules, providers
+        self.safety = safety or Safety()
         self.on_session = on_session
         self.system_prompt, self.mcp_servers = system_prompt, list(mcp_servers or [])
         self.workdir, self.access, self.timeout = Path(workdir), access, timeout
@@ -473,7 +475,9 @@ class HandoverRunner:
                  timeout: float | None = None, tools: bool = True) -> RunRequest:
         return RunRequest(prompt=prompt, workdir=self.workdir, model=spec.model, effort=spec.effort,
                           access=access or self.access, resume=resume, timeout=timeout or self.timeout,
-                          system_prompt=self.system_prompt, mcp_servers=self.mcp_servers if tools else [])
+                          system_prompt=self.system_prompt, mcp_servers=self.mcp_servers if tools else [],
+                          max_turns=self.role.max_turns if tools else None, sandbox=self.role.sandbox,
+                          deny=self.safety.rules())
 
     def _run_one(self, provider: Provider, spec: AgentSpec, prompt: str,
                  resume: str | None) -> tuple[RunResult, Activity, Decision | None]:
@@ -521,6 +525,12 @@ class HandoverRunner:
                 last_quota = time.monotonic()
                 check(self._read_quota(provider))
         worker.join(timeout=5)
+        # Auto mode or a guard rule refused these and the run went on without them. Below auto, a
+        # refusal only means the level does not allow the tool, which the agent is told anyway.
+        if run.result.denied and self.access in ("auto", "full"):
+            shown = run.result.denied[:5]
+            self.notice(f"{self.role.name}: {len(run.result.denied)} action(s) were refused: " + "; ".join(shown)
+                        + ("; …" if len(run.result.denied) > len(shown) else ""))
         return run.result, activity, stopped
 
     def _ask_for_note(self, provider: Provider, spec: AgentSpec, session_id: str) -> str | None:

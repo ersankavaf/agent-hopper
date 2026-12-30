@@ -11,7 +11,8 @@ what the critic finds, for at most `critic_rounds` rounds.
 - The actor gets the issues back. The agent that did the work, primary or
   fallback, gets its own session resumed (it remembers everything); if
   another agent has to do the fix, a fresh prompt carries the task, the last
-  report and the issues instead.
+  report and the issues instead. After FRESH_AFTER fixes that did not settle
+  it, the next one starts in a new session too, told what was tried.
 - Both sides run as chains, so preflight quota checks and handover apply.
   The critic keeps its own session across rounds, so it can check whether
   its earlier issues were fixed.
@@ -31,13 +32,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import checks as checks_mod
-from . import impact
+from . import impact, standards
 from .checks import Check
 from .config import AgentSpec, HandoverRules, RoleConfig
 from .handover import ChainResult, HandoverRunner, Resume
 from .providers.base import Provider
 
 APPROVE, REVISE = "approve", "revise"
+FRESH_AFTER = 2  # failed fixes in one session, after which the next one starts in a new session
 
 CRITIC_PROMPT = """You are the reviewer for another AI agent's work. Check it; do not fix it yourself \
 and do not change any files.
@@ -47,8 +49,10 @@ Inspect the working directory yourself; the agent's report may be incomplete or 
 - Are there bugs, broken files, or missing pieces?
 - Would a careful senior engineer accept it?
 For each problem say where it is (file:line) and how to see it: the command or input, and the wrong result. If you \
-could not confirm it, say that too.
-Do not ask for changes in style or for extras the task did not ask for.
+could not confirm it, say that too. When the same mistake is in several places, say so, so that the fix covers all of \
+them. A claim in the report without the command and its output is not evidence.
+Do not ask for changes in style or for extras the task did not ask for. Mark minor points "minor:", and give five of \
+them at most.
 
 Reply with JSON only, no other text:
 {{"verdict": "approve" or "revise", "issues": ["<specific, actionable problem>", ...]}}
@@ -203,7 +207,7 @@ class ReviewedRunner:
 
     def _critic(self) -> HandoverRunner:
         critic_role = RoleConfig(f"{self.role.name}-critic", self.role.critic, [])  # type: ignore[arg-type]
-        kwargs = {k: v for k, v in self.kwargs.items() if k in ("on_event", "on_notice", "poll_interval")}
+        kwargs = {k: v for k, v in self.kwargs.items() if k in ("on_event", "on_notice", "poll_interval", "safety")}
         return HandoverRunner(critic_role, self.rules, self.providers, workdir=self.workdir,
                               access="read-only", timeout=self.critic_timeout, **kwargs)
 
@@ -215,6 +219,7 @@ class ReviewedRunner:
         of CRITIC_PROMPT, with the same {task} and {report} fields.
         fresh_prompt: see HandoverRunner.run."""
         self._before = checks_mod.fingerprint(self.workdir) if self.role.checks else None
+        self._base = checks_mod.head(self.workdir) if self.role.critic else None  # what the review compares with
         chain = self._actor().run(task, prompt=prompt, resume=resume, fresh_prompt=fresh_prompt)
         result = ReviewedResult(chain, chains=[chain])
         critic = self.role.critic
@@ -250,8 +255,11 @@ class ReviewedRunner:
                 break
             if evidence := checks_mod.report(result.checks):
                 report += "\n\n" + evidence
+            if changed := checks_mod.changes(self.workdir, self._base):
+                report += "\n\n" + changed
             prompt_text = (RECHECK_PROMPT.format(report=report) if critic_session and round_no > 1
-                           else (critic_prompt or CRITIC_PROMPT).format(task=task.strip(), report=report))
+                           else standards.review_section(self.workdir)
+                           + (critic_prompt or CRITIC_PROMPT).format(task=task.strip(), report=report))
             stood = {"checks": result.checks, "state": checks_mod.fingerprint(self.workdir)}
             critic_chain = self._critic().run(prompt_text, resume=critic_session)
             stood["tokens"] = impact.chain_tokens(critic_chain, self.providers)
@@ -304,7 +312,15 @@ class ReviewedRunner:
         last = next((a for a in reversed(result.chain.attempts) if a.result), None)
         fresh = FRESH_FIX_PROMPT.format(critic=who, task=task.strip(), issues=issues,
                                         report=result.chain.final_text or "(the agent gave no report)")
-        if last is not None and last.result.session_id:
+        if len(result.chains) >= FRESH_AFTER + 1:
+            # Two fixes did not do it: a session full of failed attempts tends to repeat them. A new one gets
+            # the task, the problems found so far and what was tried, and starts from the files as they are.
+            tried = [f"Round {r.round}: " + "; ".join(r.issues) for r in result.reviews if r.issues]
+            self.notice(f"{self.role.name}: {len(result.chains) - 1} fixes did not settle it; "
+                        "a new session takes it from here")
+            chain = self._actor().run(task, prompt=fresh + (
+                "\n# What earlier fixes were asked to solve\n\n" + "\n".join(tried) + "\n" if tried else ""))
+        elif last is not None and last.result.session_id:
             chain = self._actor().run(task, prompt=FIX_PROMPT.format(critic=who, issues=issues), fresh_prompt=fresh,
                                       resume=(last.agent, last.result.session_id))
         else:

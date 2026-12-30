@@ -224,7 +224,7 @@ class GuidedSetupTests(unittest.TestCase):
     def run_guided(self, answers, current=None):
         feed = iter(answers)
         said = []
-        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append, current)
+        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed, "") or default, said.append, current)
         return cfg, said
 
     def test_enter_everywhere_gives_a_pair_of_the_two_subscriptions(self):
@@ -254,6 +254,18 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertEqual((lead.access, lead.critic_rounds), ("full", 5))
         self.assertEqual(lead.partner_when, "auto")
         self.assertIn("  pick a number from 1 to 2", said)
+
+    def test_checks_are_asked_with_what_the_project_suggests(self):
+        feed = iter([""] * 13)
+        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, lambda text: None,
+                            suggest_checks=["python3 -m pytest -q", "ruff check ."])
+        self.assertEqual(cfg.roles["lead"].checks, ["python3 -m pytest -q", "ruff check ."])
+        feed = iter([""] * 12 + ["make test; a | b", "none"])
+        said = []
+        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append,
+                            suggest_checks=["pytest"])
+        self.assertEqual(cfg.roles["lead"].checks, [])
+        self.assertTrue(any("without a shell" in line for line in said))
 
     def test_an_existing_file_gives_the_defaults(self):
         current = config.parse(tomllib.loads(config.render(config.Config(
@@ -294,7 +306,7 @@ class GuidedSetupTests(unittest.TestCase):
     def test_quota_is_shown_and_an_unusable_subscription_is_not_the_default(self):
         quota = {"alpha": QuotaReport("alpha", blocked=True, note="no plan"),
                  "beta": QuotaReport("beta", windows=[QuotaWindow("five_hour", "5h", 0.25)])}
-        feed = iter([""] * 12)
+        feed = iter([""] * 13)
         said = []
         cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append, None, quota)
         self.assertEqual(cfg.roles["lead"].primary.provider, "beta")  # alpha has no plan
@@ -308,12 +320,12 @@ class GuidedSetupTests(unittest.TestCase):
             target.write_text(GOOD, encoding="utf-8")
             args = cli.build_parser().parse_args(["configure", "--path", str(target)])
             with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
-                    mock.patch("builtins.input", side_effect=[""] * 12 + ["n"]), \
+                    mock.patch("builtins.input", side_effect=[""] * 13 + ["n"]), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(args.func(args), 1)
             self.assertEqual(target.read_text(encoding="utf-8"), GOOD)
             with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
-                    mock.patch("builtins.input", side_effect=[""] * 13), \
+                    mock.patch("builtins.input", side_effect=[""] * 14), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(args.func(args), 0)
             self.assertEqual((Path(d) / "agent-hopper.toml.bak").read_text(encoding="utf-8"), GOOD)

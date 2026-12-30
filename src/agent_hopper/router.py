@@ -80,7 +80,7 @@ def route(cfg: config_mod.Config, request: str, providers: dict[str, Provider], 
         return Route(allowed[0], "only one role configured", False)
 
     runner = HandoverRunner(cfg.roles[config_mod.RECEPTIONIST], cfg.handover, providers, workdir=workdir,
-                            access="read-only", timeout=timeout, on_notice=notice)
+                            access="read-only", timeout=timeout, on_notice=notice, safety=cfg.safety)
     chain = runner.run(router_prompt(cfg, request))
     # The receptionist's own handover notes are noise for the user's project.
     for path in chain.handoffs:
