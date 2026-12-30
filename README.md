@@ -2,11 +2,12 @@
 
 # 🐇 agent-hopper
 
-**The AI subscriptions you already pay for, working as one team.**
+**The AI subscriptions you already pay for, working as one team,<br>
+with Claude Code's and Codex's own best practices built in.**
 
 Claude Code, Codex CLI and friends each take a role, think on their own in parallel,<br>
-and check each other's work before anything reaches you, with Claude Code's and Codex's<br>
-own best practices applied by default.
+and check each other's work before anything reaches you.<br>
+Plans end with a check, reviews follow your standard, and what cannot be undone is refused.
 
 [![test](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml)
 [![release](https://img.shields.io/github/v/release/ersankavaf/agent-hopper?color=blue)](https://github.com/ersankavaf/agent-hopper/releases/latest)
@@ -119,12 +120,12 @@ flowchart TB
 
 ## ✨ Why agent-hopper
 
+- 📐 **Best practices, built in.** What Anthropic and OpenAI now advise for their coding agents is
+  the default here, not homework: see [Work you can check](#-work-you-can-check).
 - 🎭 **Any agent, any role.** Name your own roles, pick the provider, model and effort for each, and
   say who hands work to whom, in one file, or let `configure` ask you.
 - 🔀 **Two opinions, not one.** Models from different companies make different mistakes, so they
   catch each other's.
-- 📐 **Best practices, built in.** What Anthropic and OpenAI now advise for their coding agents is
-  the default here, not homework: see [Work you can check](#-work-you-can-check).
 - 🔋 **Never stuck on a quota.** When one subscription runs low, the work moves on with its context,
   and comes back later.
 - 🔐 **Your CLIs, your sign-ins.** Each agent is the provider's own unmodified CLI; agent-hopper
