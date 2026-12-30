@@ -2,11 +2,10 @@
 
 # 🐇 agent-hopper
 
-**The AI subscriptions you already pay for, working as one team,<br>
-with Claude Code's and Codex's own best practices built in.**
+**The AI subscriptions you already pay for, working as one team. Best practices built in.**
 
-Claude Code, Codex CLI and friends each take a role, think on their own in parallel,<br>
-and check each other's work before anything reaches you.<br>
+Claude Code, Codex CLI, Qwen Code, Antigravity CLI and Muse Code each take a role,<br>
+think on their own in parallel and check each other's work before anything reaches you.<br>
 Plans end with a check, reviews follow your standard, and what cannot be undone is refused.
 
 [![test](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml/badge.svg)](https://github.com/ersankavaf/agent-hopper/actions/workflows/test.yml)
