@@ -9,6 +9,8 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.0
+
 - `partner_when = "auto"` on a role with a partner: you write your message as usual and the role
   decides whether to work alone, have its partner check the result, or think it through together.
   `pair: ...` (or `/pair` in the chat) sends a message to both all the same, `solo: ...` to one.
