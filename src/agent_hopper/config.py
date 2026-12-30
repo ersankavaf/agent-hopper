@@ -696,6 +696,45 @@ def render(config: Config) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def set_checks(path: Path, role: str, commands: list[str]) -> None:
+    """Write `checks = [...]` into [roles.<role>] of the file at `path`,
+    keeping its other lines and comments as they are. The old file is kept as
+    <name>.bak. ConfigError when it cannot be done safely."""
+    for i, command in enumerate(commands):
+        try:
+            split_command(command)
+        except ValueError as exc:
+            raise ConfigError(f"checks[{i}]: {exc}") from None
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    header = re.compile(rf"^\s*\[\s*roles\.{re.escape(role)}\s*\]\s*(#.*)?$")
+    start = next((i for i, line in enumerate(lines) if header.match(line)), None)
+    if start is None:
+        raise ConfigError(f"{path}: no [roles.{role}] table to add checks to")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    new = "checks = [" + ", ".join(_q(c) for c in commands) + "]"
+    at = next((i for i in range(start + 1, end) if re.match(r"^\s*checks\s*=", lines[i])), None)
+    if at is not None:
+        if not lines[at].split("#")[0].rstrip().endswith("]"):
+            raise ConfigError(f"{path}: the checks of [roles.{role}] span several lines; change them by hand")
+        lines[at] = new
+    else:
+        last = end
+        while last > start + 1 and not lines[last - 1].strip():
+            last -= 1  # before the blank lines that end the table
+        lines.insert(last, new)
+    out = "\n".join(lines) + ("\n" if text.endswith("\n") or not text else "")
+    try:
+        parsed = parse(tomllib.loads(out), path)
+    except (tomllib.TOMLDecodeError, ConfigError) as exc:
+        raise ConfigError(f"{path}: adding the checks would break the file ({exc}); change it by hand") from None
+    if parsed.roles[role].checks != commands:
+        raise ConfigError(f"{path}: could not add the checks safely; change the file by hand")
+    path.with_name(path.name + ".bak").write_text(text, encoding="utf-8")
+    path.write_text(out, encoding="utf-8")
+
+
 def _toml_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"

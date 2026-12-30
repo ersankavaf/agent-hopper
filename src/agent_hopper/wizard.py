@@ -340,7 +340,7 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
         say("")
         return interactive(providers, ask, say, quota)
     if setup == "custom":
-        return custom(providers, ask, say, current, quota)
+        return custom(providers, ask, say, current, quota, suggest_checks)
     if len(providers) < 2:
         say("\nOnly one subscription is installed: both members of the pair will use it. "
             "Install a second CLI (such as Codex) for two different models.")
@@ -420,7 +420,7 @@ def _ask_name(ask: Ask, say: Say, taken: list[str], default: str) -> str:
 
 
 def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: str,
-              old: RoleConfig | None) -> RoleConfig:
+              old: RoleConfig | None, suggest_checks: list[str] | None = None) -> RoleConfig:
     does = ""
     while not does:
         does = ask(f"What does {name} do? (one sentence; the team picks roles by it)",
@@ -452,12 +452,14 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
     access = choose(ask, say, f"\nWhat may {name} do in your project?",
                     [(a, ACCESS_HELP[a]) for a in ACCESS_HELP],
                     (old.access if old and old.access else "workspace-write"))
+    checks = [] if access == "read-only" else \
+        ask_checks(ask, say, list(old.checks) if old else list(suggest_checks or []))
     return RoleConfig(name, primary, fallbacks, None, old.critic_rounds if old else 2, access, partner,
-                      partner_fallbacks, does=does, partner_when=when, checks=list(old.checks) if old else [])
+                      partner_fallbacks, does=does, partner_when=when, checks=checks)
 
 
 def custom(providers: dict[str, Provider], ask: Ask, say: Say, current: Config | None = None,
-           quota: dict[str, QuotaReport | None] | None = None) -> Config:
+           quota: dict[str, QuotaReport | None] | None = None, suggest_checks: list[str] | None = None) -> Config:
     """Your own team: roles one by one, who hands work to whom, who you talk to."""
     old_roles = {n: r for n, r in (current.roles.items() if current else []) if n != RECEPTIONIST}
     say("\nAdd your roles one by one. A role is one job in the team, done by one agent or a pair.")
@@ -468,7 +470,7 @@ def custom(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
     while True:
         default = next((n for n in defaults if n not in roles), "") if old_roles or not roles else ""
         name = _ask_name(ask, say, list(roles), default)
-        roles[name] = _ask_role(ask, say, providers, quota, name, old_roles.get(name))
+        roles[name] = _ask_role(ask, say, providers, quota, name, old_roles.get(name), suggest_checks)
         if not yes(ask("\nAdd another role? (y/n)", "y" if any(n not in roles for n in defaults) else "n")):
             break
 

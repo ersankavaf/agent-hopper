@@ -168,6 +168,27 @@ def fingerprint(workdir: Path) -> str | None:
     return digest.hexdigest()
 
 
+SUGGEST = ("If you ran a quick check (about two minutes at most) that is worth running after every change in this "
+           "project, and the project's checks do not have it yet, end with it on a line of its own: "
+           "`Suggested check: <command>`. agent-hopper shows it to the user, who decides; it is never added by itself.")
+_SUGGESTED = re.compile(r"^[\s>*-]*\**Suggested check:?\**:?\s*`?([^`\n]+?)`?\s*$", re.M | re.I)
+
+
+def suggested(text: str, known: list[str]) -> list[str]:
+    """The checks an agent suggests in its report (SUGGEST), minus those the role
+    has and those that would not run (shell syntax)."""
+    out = []
+    for m in _SUGGESTED.finditer(text or ""):
+        command = m.group(1).strip()
+        try:
+            split_command(command)
+        except ValueError:
+            continue
+        if command not in known and command not in out:
+            out.append(command)
+    return out[:3]
+
+
 def head(workdir: Path) -> str | None:
     """The commit the work starts from; None outside git or before a first commit."""
     try:

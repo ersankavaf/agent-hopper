@@ -61,6 +61,11 @@ no longer be read, and the release notes say how to update it.
   imports it), test commands, `checks`, `REVIEW.md`, worktrees and safety, and says what to fix.
 - `agent-hopper stats --lessons` lists what reviewers keep finding, to turn into tests, lint rules
   or `REVIEW.md` lines.
+- Getting `checks` in place: `configure` asks for them in every setup, "Your own team" included,
+  with the commands the project's files suggest; the first `agent-hopper` in a project whose main
+  role has none asks once. Agents suggest the quick checks they keep running ("Suggested check:"),
+  and agent-hopper shows them; only you add them, with `agent-hopper checks add "..."`, which keeps
+  the setup file's comments (and a `.bak`).
 
 ## 0.3.0
 

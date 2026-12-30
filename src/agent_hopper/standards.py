@@ -149,15 +149,16 @@ def _prefs(workdir: Path) -> dict:
         return {}
 
 
-def declined(workdir: Path) -> bool:
-    return _prefs(workdir).get("review_md") == "declined"
+def declined(workdir: Path, what: str = "review_md") -> bool:
+    """Whether the user said no to this offer in this project (review_md, checks)."""
+    return _prefs(workdir).get(what) == "declined"
 
 
-def remember_no(workdir: Path) -> None:
+def remember_no(workdir: Path, what: str = "review_md") -> None:
     path = Path(workdir) / PREFS
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({**_prefs(workdir), "review_md": "declined"}, indent=2), encoding="utf-8")
+        path.write_text(json.dumps({**_prefs(workdir), what: "declined"}, indent=2), encoding="utf-8")
     except OSError:
         pass
 

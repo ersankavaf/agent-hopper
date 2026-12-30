@@ -176,7 +176,10 @@ alone still delivers work that is shown to be right:
   will show it works. Whoever does the work runs them and reports their output; what it could not
   check, it calls "not verified".
 - 🧪 **Your tests have the last word.** With `checks = ["pytest"]`, agent-hopper runs them itself
-  after the work and sends failures back, up to three times per message, before you are told.
+  after the work and sends failures back, up to three times per message, before you are told. No
+  checks yet? `configure` and the first `agent-hopper` ask once, with the commands your project
+  suggests, and agents suggest the quick checks they keep running. Only you add them:
+  `agent-hopper checks add "python3 -m pytest -q"`.
 - 🔍 **Reviews by your standard.** Reviewers get the diff from git and your `REVIEW.md`: evidence
   with `file:line`, no style nits. No `REVIEW.md`? agent-hopper offers to draft one from your
   project's files, once.
@@ -212,6 +215,7 @@ More can be added as [plugins](docs/PLUGINS.md).
 | `agent-hopper stats` | What your partner or critic changed about the work in this project. |
 | `agent-hopper stats --lessons` | What reviewers keep finding, to turn into tests or `REVIEW.md` lines. |
 | `agent-hopper doctor` | Is this project set up the way agents work best? Says what to fix. |
+| `agent-hopper checks add "..."` | Add a test or lint command that agent-hopper runs after the work. |
 
 ## 📖 Details
 
@@ -405,6 +409,7 @@ agent-hopper run --role lead "task"                                # skip the re
 agent-hopper run --no-review "task"                                # skip the critic
 agent-hopper run --from-handoff .agent-hopper/handoffs/<file>.md   # continue handed-over work
 agent-hopper run --provider codex --model gpt-6-luna "task"
+agent-hopper checks             # the commands run after each role's work (add "...", clear, --role)
 agent-hopper doctor             # how this project is set up for agents, and what to fix
 agent-hopper review-guide       # draft a REVIEW.md from this project's files (--write saves it)
 agent-hopper stats --lessons    # what reviewers keep finding

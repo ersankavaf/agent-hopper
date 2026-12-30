@@ -134,7 +134,7 @@ work turns out harder than it looked before you have changed anything, you can s
 anything, settle what done means: the check that will show the work is right (a test, a command and its expected \
 output, a file to look at). If you did work, end with a short report: what you changed, the commands you ran with the \
 key lines of their output, and the files it produced. Something you did not check with a command is "not verified": \
-say so. End with one line of JSON, nothing after it:
+say so. {suggest} End with one line of JSON, nothing after it:
 {{"partner": "check" or "alone", "why": "<one short sentence, in the user's language>"}}
 """
 
@@ -145,7 +145,7 @@ DIRECT = """{context}# The user's message (to you alone)
 Handle it directly. Answer, or, if the user asks for work, do it yourself now: change files and run \
 commands, tests and tools as needed, then check the result. If you did work, end with a short report: \
 what you changed, the commands you ran with the key lines of their output, and the files it produced. \
-Something you did not check with a command is "not verified": say so.
+Something you did not check with a command is "not verified": say so. {suggest}
 """
 
 PROPOSE = """{context}# The user's message
@@ -247,6 +247,8 @@ Your partner will check the result, not read all of your code, so end with a rep
 - what is risky or unusual, and where in the code it is
 - how to check that it works
 - each "Done when" check with its result; one you could not run is "not verified", with the reason
+
+{suggest}
 
 Write the report in the language of the user's message:
 
@@ -844,8 +846,8 @@ class Pair:
         def prompt(fresh: bool) -> str:
             context = self._context(doer, turns, fresh=fresh)
             if auto:
-                return AUTO.format(context=context, message=message, when=WHEN_PARTNER)
-            return DIRECT.format(context=context, message=message)
+                return AUTO.format(context=context, message=message, when=WHEN_PARTNER, suggest=checks_mod.SUGGEST)
+            return DIRECT.format(context=context, message=message, suggest=checks_mod.SUGGEST)
 
         role = self._work_role(doer, other if auto else None)
         system = (AUTO_SYSTEM if auto else DIRECT_SYSTEM).format(other=other.name)
@@ -882,6 +884,7 @@ class Pair:
             log.unlink(missing_ok=True)
             return self.turn(message)
         text = "\n\n---\n\n".join(t for t in texts if t) or "(no answer)"
+        self._tell_suggested(text)
         self._record(doer, "solo", text)
         members = [doer.name] + ([other.name] if any(r.verdict for r in reviewed.reviews) else [])
         result = TurnResult(text, members, solo=len(members) == 1, log=log)
@@ -953,7 +956,8 @@ class Pair:
         _, reviewed = orchestrator.run_role(cfg, self.role, task, providers=self.providers, opts=self.opts,
                                             on_event=self.on_impl_event, on_notice=self.notice,
                                             prompt=IMPLEMENT.format(plan=plan, message=_quote(message),
-                                                                    plan_file=self._plan_file(plan)),
+                                                                    plan_file=self._plan_file(plan),
+                                                                    suggest=checks_mod.SUGGEST),
                                             resume=resume,
                                             critic_prompt=RESULT_REVIEW)
         session = orchestrator.last_session(reviewed)
@@ -963,6 +967,7 @@ class Pair:
         result.impl_ok = reviewed.chain.ok
         result.impl_status = orchestrator.status_line(role, reviewed, self.opts)
         report = reviewed.final_text.strip()
+        self._tell_suggested(report)
         result.answer += ("\n\n---\n\n**Implementation** (" + result.impl_status + ")\n\n" + report) if report \
             else f"\n\n---\n\n**Implementation:** {result.impl_status}"
         # The check ran in a session of its own, so tell both what came out of it.
@@ -972,6 +977,12 @@ class Pair:
         if evidence := checks_mod.report(reviewed.checks):
             seen += "\n\n" + evidence
         self._debrief(result, seen, message)
+
+    def _tell_suggested(self, report: str) -> None:
+        """An agent's suggested checks go to the user, who decides; none is added by itself."""
+        for command in checks_mod.suggested(report, self.lead.checks):
+            self.notice(f"{self.role}: suggested check, not added: {command}   "
+                        f"(add it: agent-hopper checks add '{command}')")
 
     def _plan_file(self, plan: str) -> str:
         """Keep the agreed plan in the project's state folder, so work that is
