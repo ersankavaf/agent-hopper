@@ -65,14 +65,14 @@ INBOX = Path(".agent-hopper") / "pair" / "inbox"  # the lead's; see inbox_dir()
 WAIT_LIMIT = 3600.0
 
 
-def hook_dir(workdir: Path, role: str = "lead") -> Path:
+def hook_dir(workdir: Path, role: str = "lead", session: str | None = None) -> Path:
     from .pair import pair_dir
-    return pair_dir(workdir, role) / "hooks"
+    return pair_dir(workdir, role, session) / "hooks"
 
 
-def inbox_dir(workdir: Path, role: str = "lead") -> Path:
+def inbox_dir(workdir: Path, role: str = "lead", session: str | None = None) -> Path:
     from .pair import pair_dir
-    return pair_dir(workdir, role) / "inbox"
+    return pair_dir(workdir, role, session) / "inbox"
 
 
 def title(cfg: Config, role: str) -> str:
@@ -200,18 +200,20 @@ def pick_front(pair: Pair, can_lead: Callable[[AgentSpec], bool] | None = None) 
     return available[0] if available else None
 
 
-def write_hooks(workdir: Path, config_path: Path, front: str, role: str = "lead") -> dict[str, str]:
+def write_hooks(workdir: Path, config_path: Path, front: str, role: str = "lead",
+                session: str | None = None) -> dict[str, str]:
     """Small scripts the CLI runs on its hooks (Codex wants a path, not a
     command line). They call `agent-hopper pair-hook` with this interpreter."""
     import shlex
-    folder = hook_dir(workdir, role)
+    folder = hook_dir(workdir, role, session)
     folder.mkdir(parents=True, exist_ok=True)
     pythonpath = "" if proc.self_pythonpath() is None else \
         f"PYTHONPATH={shlex.quote(proc.PACKAGE_ROOT)}${{PYTHONPATH:+:$PYTHONPATH}} "
     hooks = {}
     for event, name in (("UserPromptSubmit", "prompt"), ("Stop", "stop")):
         argv = [*proc.self_command(), "--config", str(Path(config_path).resolve()), "pair-hook",
-                name, "--cwd", str(workdir.resolve()), "--front", front, "--role", role]
+                name, "--cwd", str(workdir.resolve()), "--front", front, "--role", role,
+                *(("--session", session) if session else ())]
         path = folder / f"{name}.sh"
         path.write_text("#!/bin/sh\n"
                         f"{pythonpath}exec {' '.join(shlex.quote(a) for a in argv)}\n", encoding="utf-8")
@@ -221,13 +223,14 @@ def write_hooks(workdir: Path, config_path: Path, front: str, role: str = "lead"
 
 
 def server_spec(config_path: Path, workdir: Path, front: str, max_access: str | None = None,
-                statusline: bool = False, role: str = "lead") -> McpServer:
+                statusline: bool = False, role: str = "lead", session: str | None = None) -> McpServer:
     command, *prefix = proc.self_command()
     pythonpath = proc.self_pythonpath()
     return McpServer(
         name=SERVER_NAME, command=command,
         args=(*prefix, "--config", str(Path(config_path).resolve()), "mcp-pair",
               "--cwd", str(Path(workdir).resolve()), "--front", front, "--role", role,
+              *(("--session", session) if session else ()),
               *(("--max-access", max_access) if max_access else ()), *(("--statusline",) if statusline else ())),
         env=(("PYTHONPATH", pythonpath),) if pythonpath else (),
         tools=TOOLS + (("statusline",) if statusline else ()),
@@ -239,7 +242,7 @@ def instructions(pair: Pair, front: Member, *, hooks: bool, catch_up: str = "") 
     partner = pair.other(front)
     auto = pair.lead.partner_when == "auto"
     from .pair import pair_dir
-    plans = (pair_dir(Path("."), pair.role) / "plans").as_posix()
+    plans = (pair_dir(Path("."), pair.role, pair.session) / "plans").as_posix()
     text = LEAD_INSTRUCTIONS.format(title=title(pair.cfg, pair.role), partner=partner.name, server=SERVER_NAME,
                                     plans=plans,
                                     start_rule=START_AUTO if auto else START_HOOK if hooks else START_TOOL,
@@ -293,7 +296,7 @@ def on_prompt(pair: Pair, front_key: str, payload: dict[str, Any]) -> dict[str, 
         return _context(told.strip()) if told else {}
     if auto:
         return _context(told + AUTO_CONTEXT.format(partner=pair.other(front).name))
-    inbox = inbox_dir(pair.opts.workdir, pair.role)
+    inbox = inbox_dir(pair.opts.workdir, pair.role, pair.session)
     inbox.mkdir(parents=True, exist_ok=True)
     tmp = inbox / f".{n}.tmp"
     tmp.write_text(json.dumps({"n": n, "prompt": prompt}, ensure_ascii=False), encoding="utf-8")
@@ -320,7 +323,7 @@ def on_stop(pair: Pair, payload: dict[str, Any]) -> dict[str, Any]:
 
 def _checks_path(pair: Pair) -> Path:
     from .pair import pair_dir
-    return pair_dir(pair.opts.workdir, pair.role) / "checks.json"
+    return pair_dir(pair.opts.workdir, pair.role, pair.session) / "checks.json"
 
 
 def _load_checks(pair: Pair) -> dict[str, Any]:
@@ -395,11 +398,11 @@ class Desk:
     """The pair's MCP server: the partner's side of the conversation."""
 
     def __init__(self, cfg: Config, opts: orchestrator.RunOptions, front_key: str, statusline: bool = False,
-                 role: str = "lead") -> None:
+                 role: str = "lead", session: str | None = None) -> None:
         self.cfg, self.opts, self.statusline = cfg, opts, statusline
         self.providers = orchestrator.load_providers(cfg, lambda w: None)
         self.step = ""  # the partner's latest step, sent as progress while the lead waits
-        self.pair = Pair(cfg, self.providers, opts, on_event=self._event, role=role)
+        self.pair = Pair(cfg, self.providers, opts, on_event=self._event, role=role, session=session)
         self.front_key = front_key
         self.pair.main = self.front
         self.lock = threading.Lock()  # the partner has one session: one step at a time
@@ -472,7 +475,7 @@ class Desk:
 
     def drain_inbox(self) -> None:
         """Start the partner on every message the prompt hook left."""
-        inbox = inbox_dir(self.opts.workdir, self.pair.role)
+        inbox = inbox_dir(self.opts.workdir, self.pair.role, self.pair.session)
         with self.inbox_lock:
             for path in sorted(inbox.glob("*.json")) if inbox.is_dir() else []:
                 try:

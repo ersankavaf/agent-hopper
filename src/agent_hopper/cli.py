@@ -773,14 +773,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"agent-hopper {__version__}")
     parser.add_argument("--config", metavar="PATH", help="setup file (default: ./agent-hopper.toml, "
                                                            "then ~/.config/agent-hopper/config.toml)")
+    parser.add_argument("--session", metavar="NAME",
+                        help="plain `agent-hopper` with a pair: open this conversation (a new one by that name if "
+                             "there is none); see agent-hopper sessions")
     parser.add_argument("-c", "--continue", dest="continue_", action="store_true",
-                        help="plain `agent-hopper`: continue the last session here (the receptionist's "
-                             "conversation, every role's agent session and jobs that were cut off)")
+                        help="plain `agent-hopper`: go back to a conversation here (with a pair and several "
+                             "sessions: you pick one; otherwise the last one, with every role's agent session and "
+                             "jobs that were cut off)")
     parser.add_argument("--no-status", action="store_true",
                         help="plain `agent-hopper`: no live status line in the receptionist's CLI")
     sub = parser.add_subparsers(dest="command",
-                                metavar="{configure,chat,run,config,checks,jobs,quota,stats,doctor,review-guide,"
-                                        "providers}")
+                                metavar="{configure,chat,run,config,sessions,checks,jobs,quota,stats,doctor,"
+                                        "review-guide,providers}")
 
     ch = sub.add_parser("chat", help="agent-hopper's own chat with the receptionist (plain `agent-hopper` "
                                      "opens the receptionist's own CLI instead)")
@@ -832,6 +836,7 @@ def build_parser() -> argparse.ArgumentParser:
     mp.add_argument("--cwd", required=True)
     mp.add_argument("--front", choices=["a", "b"], required=True)
     mp.add_argument("--role", default="lead")
+    mp.add_argument("--session")
     mp.add_argument("--max-access", choices=list(run_mod.ACCESS_LEVELS))
     mp.add_argument("--statusline", action="store_true")
     mp.set_defaults(func=cmd_mcp_pair)
@@ -841,6 +846,7 @@ def build_parser() -> argparse.ArgumentParser:
     ph.add_argument("--cwd", required=True)
     ph.add_argument("--front", choices=["a", "b"], required=True)
     ph.add_argument("--role", default="lead")
+    ph.add_argument("--session")
     ph.set_defaults(func=cmd_pair_hook)
 
     sl = sub.add_parser("statusline")  # run by the receptionist CLI's status line; hidden by the metavar
@@ -886,6 +892,12 @@ def build_parser() -> argparse.ArgumentParser:
     ck.add_argument("commands", nargs="*", help="with add: the commands, each in quotes")
     ck.add_argument("--role", help="which role (default: the one you talk to)")
     ck.set_defaults(func=cmd_checks)
+
+    se = sub.add_parser("sessions", help="your conversations with the pair in this project, to go back to one")
+    se.add_argument("action", choices=["list", "forget"], nargs="?", default="list")
+    se.add_argument("name", nargs="?", help="with forget: which one")
+    se.add_argument("--cwd", metavar="DIR", help="the project (default: this folder)")
+    se.set_defaults(func=cmd_sessions)
 
     jb = sub.add_parser("jobs", help="long jobs (training, evaluations) the agents started: list, add, wait")
     jb.add_argument("action", choices=["list", "add", "forget", "wait"], nargs="?", default="list")
@@ -1077,11 +1089,20 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config, role: str =
     workdir = Path(getattr(args, "cwd", None) or ".").resolve()
     providers = orchestrator.load_providers(cfg, display.warning)
     opts = orchestrator.RunOptions(workdir=workdir, access=getattr(args, "access", None))
-    pair = pair_mod.Pair(cfg, providers, opts, role=role)
-    continuing = getattr(args, "continue_", False)
+    try:
+        session, continuing = pick_session(workdir, role, name=getattr(args, "session", None),
+                                           continue_=getattr(args, "continue_", False))
+    except ValueError as exc:
+        display.error(str(exc))
+        return 2
+    pair = pair_mod.Pair(cfg, providers, opts, role=role, session=session)
     if not continuing:  # a new conversation: new sessions for both
         pair.reset()
-        shutil.rmtree(front_mod.inbox_dir(workdir, role), ignore_errors=True)
+        shutil.rmtree(front_mod.inbox_dir(workdir, role, session), ignore_errors=True)
+    others = [i.name for i in pair_mod.sessions(workdir, role) if i.open and i.name != session]
+    if others:
+        display.warning(f"another session is open in this project ({', '.join(others)}): both work on the same "
+                        "files, so keep them to different parts")
     def can_lead(spec: config_mod.AgentSpec) -> bool:
         provider = providers.get(spec.provider)
         return bool(provider and provider.supports_lead_cli and provider.is_installed())
@@ -1115,10 +1136,10 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config, role: str =
         display.notice(f"{pair.a.chain.primary.describe()} is out of quota: {spec.describe()} leads this session, "
                        f"and {pair.a.name} rejoins when its quota is back")
     access = config_mod.effective_access(cfg.roles[role].access, getattr(args, "access", None))
-    hooks = front_mod.write_hooks(workdir, cfg.path, member.key, role)
+    hooks = front_mod.write_hooks(workdir, cfg.path, member.key, role, session)
     kind = None if getattr(args, "no_status", False) else provider.status_line
     server = front_mod.server_spec(cfg.path, workdir, member.key, getattr(args, "access", None),
-                                   statusline=kind == "mcp", role=role)
+                                   statusline=kind == "mcp", role=role, session=session)
     status = StatusLine(command=_statusline_command(cfg.path, workdir), mcp_server=server.name,
                         mcp_tool="statusline") if kind else None
     command = provider.interactive_command(
@@ -1135,10 +1156,107 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config, role: str =
                             footer=(f"the {role} decides when the partner joins · \"pair: ...\" sends it to both"
                                     if cfg.roles[role].partner_when == "auto" else
                                     f"every message also goes to the partner · \"solo: ...\" keeps it with the {role}")
-                                   + ("   ·   continued" if continuing else "   ·   continue later: agent-hopper -c"))
+                                   + f"   ·   session {session}"
+                                   + (", continued" if continuing else
+                                      f": back to it later with agent-hopper --session {session}"))
+    pair_mod.touch_session(workdir, role, session, pid=os.getpid())  # exec keeps this pid for the CLI
     os.chdir(workdir)
     os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})
     return 0  # not reached
+
+
+def _when(iso: str) -> str:
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%b %d %H:%M")
+    except ValueError:
+        return iso[:16]
+
+
+def describe_session(info) -> str:
+    title = f"\"{info.title}\"" if info.title else "(no message yet)"
+    return (f"{info.name:<10} {_when(info.used):<13} {info.turns:>3} message(s)  {title}"
+            + ("  [open now]" if info.open else ""))
+
+
+def pick_session(workdir: Path, role: str, *, name: str | None, continue_: bool, ask=None,
+                 say=print) -> tuple[str, bool]:
+    """Which conversation with the role's pair to open, and whether it goes on
+    from where it was. --session NAME: that one (a new one if there is none by
+    that name). -c: the only one, or the one you pick. Neither: a new one."""
+    from . import pair as pair_mod
+    known = pair_mod.sessions(workdir, role)
+    if name:
+        name = name.strip().lower()
+        if not pair_mod.SESSION_NAME.match(name):
+            raise ValueError("a session name is lowercase letters, digits, - and _ (up to 40)")
+        return name, any(i.name == name for i in known)
+    if not continue_:
+        return pair_mod.new_session_name(workdir, role), False
+    if not known:
+        return pair_mod.MAIN, False
+    if len(known) == 1:
+        return known[0].name, True
+    if ask is None:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return known[0].name, True  # no one to ask: the last used
+
+        def ask(prompt: str, default: str) -> str:
+            try:
+                return input(f"{prompt} [{default}]: ").strip() or default
+            except (EOFError, KeyboardInterrupt):
+                print()
+                raise SystemExit(130) from None
+    say("Sessions in this project, the last used first:")
+    for i, info in enumerate(known, 1):
+        say(f"  {i}. {describe_session(info)}")
+    while True:
+        answer = ask("Which one do you want to go back to? Number or name", "1").strip().lower()
+        if answer.isdigit() and 1 <= int(answer) <= len(known):
+            return known[int(answer) - 1].name, True
+        if any(i.name == answer for i in known):
+            return answer, True
+        say(f"  pick a number from 1 to {len(known)}, or one of the names")
+
+
+def cmd_sessions(args: argparse.Namespace) -> int:
+    """The conversations with the pair you talk to, in this project."""
+    from . import pair as pair_mod
+    try:
+        cfg = _load_config(args)
+    except config_mod.ConfigError as exc:
+        display.error(str(exc))
+        return 2
+    if cfg is None:
+        display.error("no setup file here (agent-hopper configure makes one)")
+        return 2
+    workdir = Path(args.cwd or ".").resolve()
+    role = cfg.front_role()
+    if not role or role == config_mod.RECEPTIONIST or not cfg.roles[role].partner:
+        print("Sessions are kept for a pair you talk to; this setup has none, so agent-hopper -c reopens the "
+              "last conversation.")
+        return 0
+    if args.action == "forget":
+        if not args.name:
+            display.error("say which: agent-hopper sessions forget <name>")
+            return 2
+        info = pair_mod.session_info(workdir, role, args.name)
+        if info is None:
+            display.error(f"no session named {args.name!r}")
+            return 2
+        if info.open:
+            display.error(f"{args.name} is open now; close it first")
+            return 2
+        pair_mod.forget_session(workdir, role, args.name)
+        display.success(f"forgot session {args.name} (the agents' own CLI histories are not touched)")
+        return 0
+    known = pair_mod.sessions(workdir, role)
+    if not known:
+        print("No sessions here yet. agent-hopper starts one.")
+        return 0
+    for info in known:
+        print(describe_session(info))
+    print("\nBack to one: agent-hopper --session <name>   (agent-hopper -c lets you pick)")
+    return 0
 
 
 def cmd_pair_hook(args: argparse.Namespace) -> int:
@@ -1150,7 +1268,7 @@ def cmd_pair_hook(args: argparse.Namespace) -> int:
         payload = json.loads(sys.stdin.read() or "{}")
         cfg = config_mod.load(args.config)
         opts = orchestrator.RunOptions(workdir=Path(args.cwd).resolve())
-        pair = pair_mod.Pair(cfg, {}, opts, role=args.role)
+        pair = pair_mod.Pair(cfg, {}, opts, role=args.role, session=args.session)
         out = (front_mod.on_prompt(pair, args.front, payload) if args.event == "prompt"
                else front_mod.on_stop(pair, payload))
     except Exception as exc:  # noqa: BLE001
@@ -1169,7 +1287,7 @@ def cmd_mcp_pair(args: argparse.Namespace) -> int:
         return 2
     opts = orchestrator.RunOptions(workdir=Path(args.cwd).resolve(), access=args.max_access)
     _exit_on_signals()
-    front_mod.Desk(cfg, opts, args.front, statusline=args.statusline, role=args.role).serve()
+    front_mod.Desk(cfg, opts, args.front, statusline=args.statusline, role=args.role, session=args.session).serve()
     return 0
 
 

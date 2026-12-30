@@ -230,7 +230,8 @@ More can be added as [plugins](docs/PLUGINS.md).
 | `agent-hopper` | Opens the CLI of the role you talk to (such as Claude Code). With a pair, every message also goes to the partner. |
 | `solo: ...` | This message stays with the lead alone: faster and cheaper. |
 | `pair: ...` | This message goes to both, also when the lead normally decides (`partner_when = "auto"`). |
-| `agent-hopper -c` | Continue where you left off, with both members' sessions. |
+| `agent-hopper -c` | Continue where you left off, with both members' sessions. With several sessions in the project, you pick one. |
+| `agent-hopper --session training` | Open (or start) a named session; several can run side by side. `agent-hopper sessions` lists them. |
 | `agent-hopper configure` | Change the team. Shows each subscription's quota while you choose. |
 | `agent-hopper quota` | Live quota of every subscription. |
 | `agent-hopper stats` | What your partner or critic changed about the work in this project. |
@@ -445,6 +446,8 @@ agent-hopper run --role lead "task"                                # skip the re
 agent-hopper run --no-review "task"                                # skip the critic
 agent-hopper run --from-handoff .agent-hopper/handoffs/<file>.md   # continue handed-over work
 agent-hopper run --provider codex --model gpt-6-luna "task"
+agent-hopper sessions           # your conversations with the pair here (forget <name>)
+agent-hopper --session NAME     # open one by name, or start a new one with that name
 agent-hopper checks             # the commands run after each role's work (add "...", clear, --role)
 agent-hopper jobs               # long jobs: list, add, forget, wait [name] --review
 agent-hopper doctor             # how this project is set up for agents, and what to fix
