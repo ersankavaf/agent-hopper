@@ -26,8 +26,8 @@ names: read them from the config (`Config.work_roles`, `delegates`, `front_role`
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -t .   # all tests, ~15 s
 PYTHONPATH=src python3 -m unittest tests.test_pair          # one module
-uvx ruff check src tests                                     # lint (rules in pyproject.toml)
-uvx ruff check src tests --fix                               # safe autofixes
+uvx ruff check src tests benchmarks                          # lint (rules in pyproject.toml)
+uvx ruff check src tests benchmarks --fix                    # safe autofixes
 UV_PYTHON_PREFERENCE=only-managed uvx --python 3.13 --from pyinstaller python packaging/build.py  # prebuilt, in dist/
 PYTHONPATH=src python3 -m agent_hopper --help                # run from the checkout
 ```
@@ -48,6 +48,11 @@ src/agent_hopper/
   handover.py       stops a run when quota runs low and hands the work to a fallback
   orchestrator.py   runs one configured role (handover + optional critic)
   review.py         actor-critic loop
+  checks.py         runs the project's own checks (tests, linters) after a role's work; git changes for reviewers
+  standards.py      the project's review standard (REVIEW.md): given to reviewers, drafted when missing
+  worktree.py       subtasks in a git worktree of their own, and how many run at once
+  doctor.py         `agent-hopper doctor`: how a project is set up for agents
+  impact.py         records what a review changed about the work (`agent-hopper stats`)
   pair.py           the lead pair: propose, review, agree, implement, read results
   front.py          the pair inside the lead's own CLI: hooks + the `mcp-pair` MCP server
   reception.py      the receptionist inside its own CLI (`mcp-receptionist`)
@@ -60,6 +65,7 @@ src/agent_hopper/
 tests/              unittest; one test_*.py per module; fixtures/ holds recorded CLI output
 docs/DESIGN.md      design and research notes (Turkish); docs/PLUGINS.md: writing a provider
 examples/           pair.toml, team.toml and custom.toml
+benchmarks/         published.py: lead against partner from published results; runs no model, not shipped
 packaging/          build.py: the prebuilt executable; install.sh (repo root) installs it
 ```
 
@@ -82,9 +88,12 @@ packaging/          build.py: the prebuilt executable; install.sh (repo root) in
   `providers/antigravity.py` (`WorkspaceMcp`) adds them to the workspace file for one run, backs
   the original up and puts it back exactly, even after a crash. Follow that pattern if a CLI
   leaves no other way.
+- **Guard rules** (`config.GUARD_RULES`, `[safety]`) go to every Claude Code session through
+  `--settings`, headless (`RunRequest.deny`) and interactive (`Provider.supports_guard`). Pass
+  `safety=cfg.safety` to every `HandoverRunner` you create.
 - **Per-project state lives in `.agent-hopper/`** in the user's project (sessions, logs, jobs,
   pair state). State that several processes write (`sessions.py`, `pair.py`) is locked with `fcntl`.
-- **Access levels** are `read-only`, `workspace-write`, `full` (`config.ACCESS_LEVELS`). Discussion
+- **Access levels** are `read-only`, `workspace-write`, `auto`, `full` (`config.ACCESS_LEVELS`). Discussion
   steps run read-only; only the role's own `access` may raise that, and `--access` on the command
   line is a ceiling (`config.effective_access`).
 - **Quota is read for free** wherever a provider allows it; a run that costs quota needs

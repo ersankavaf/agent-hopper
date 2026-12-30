@@ -9,6 +9,64 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.0
+
+- `partner_when = "auto"` on a role with a partner: you write your message as usual and the role
+  decides whether to work alone, have its partner check the result, or think it through together.
+  `pair: ...` (or `/pair` in the chat) sends a message to both all the same, `solo: ...` to one.
+  The default, `"always"`, works as before. `agent-hopper configure` asks for it.
+- `checks = ["pytest", ...]` on a role: agent-hopper runs these commands itself after the work. A
+  failing one goes back to the agent once, and the critic or partner reads the output. In the
+  lead's own CLI they run when a message changed files in a git project.
+- Handovers: the next agent now always gets what agent-hopper recorded (last commit, git status and
+  diff summary, files, last commands and the last test with its result). Until now it got them only
+  when the previous agent could not write a note. Notes also say what was tried and failed, and what you ruled out.
+- When the partner's CLI takes over the lead's, it is told the git state and which message was cut off.
+- A critic that asks for changes without naming any no longer counts as an approval: the result
+  says the work was not verified.
+- The partner checks finished work in a new session, so that it does not defend a plan it helped
+  to make. Reviewers say how to see each problem, and the agent that did the work may answer one
+  with evidence instead of following it.
+- `agent-hopper stats` shows what a partner or critic changed about the work in a project: how often
+  it approved, asked for changes, and whether files and your `checks` changed afterwards, plus the
+  tokens it used. It is recorded as you work, from now on, and runs no model.
+- Long command output in logs and notes keeps its end, where the result is, and not only its start.
+- Done means something: every plan the pair agrees on ends with *Done when*, the checks that will
+  show it works, and whoever does the work runs them and reports their output, calling what it
+  could not check "not verified". The agreed plan is kept in `.agent-hopper/pair/plans/`, so work
+  that is handed over starts from it.
+- In the lead's own CLI, failing `checks` send the lead back to work up to three times per message
+  (was once), and then you are told.
+- Reviewers (partner and critic) get the project's review standard, `REVIEW.md`, and what changed
+  according to git, with the diff, which a read-only reviewer cannot run itself. They are asked for
+  `file:line` evidence, to name a mistake that repeats, and for five minor points at most.
+- No `REVIEW.md`? `agent-hopper configure` and the first `agent-hopper` in a project with reviewers
+  offer to draft one from the project's own files, once. `agent-hopper review-guide` drafts one any
+  time (`--write` saves it). No model is run for it.
+- `[safety]`: every Claude Code session agent-hopper starts refuses force pushes, `git reset --hard`,
+  `git clean`, merges and reading `.env`, SSH and cloud keys and the CLIs' own sign-ins, whatever
+  its permission mode. `deny = [...]` adds rules of your own, `guard = false` turns them off. A
+  refused action is reported.
+- `access = "auto"`: Claude Code's auto mode, between `workspace-write` and `full`.
+- `max_turns` and `sandbox = true` on a role: a turn limit for headless Claude Code runs, and Claude
+  Code's OS-level sandbox for shell commands.
+- `isolation = "worktree"` on a role: its subtasks work in a git worktree of their own, up to
+  `[safety] max_parallel` (3) at once, and their changes are applied back as a patch; one that no
+  longer applies is kept on a branch. `.worktreeinclude` names ignored files they need.
+- Subtasks in the project folder itself now really run one at a time, also when they are asked for
+  at once.
+- After two fixes that did not satisfy the reviewer, the next one starts in a new session, told
+  what was tried.
+- `agent-hopper doctor` checks how a project is set up for agents: AGENTS.md (and whether CLAUDE.md
+  imports it), test commands, `checks`, `REVIEW.md`, worktrees and safety, and says what to fix.
+- `agent-hopper stats --lessons` lists what reviewers keep finding, to turn into tests, lint rules
+  or `REVIEW.md` lines.
+- Getting `checks` in place: `configure` asks for them in every setup, "Your own team" included,
+  with the commands the project's files suggest; the first `agent-hopper` in a project whose main
+  role has none asks once. Agents suggest the quick checks they keep running ("Suggested check:"),
+  and agent-hopper shows them; only you add them, with `agent-hopper checks add "..."`, which keeps
+  the setup file's comments (and a `.bak`).
+
 ## 0.3.0
 
 - Build your own team: roles can have any name and say what they are for (`does`); any role but

@@ -167,6 +167,29 @@ access = "full"                                             # may run commands
 `agent-hopper configure` builds such a team with you, question by question ("Your own team"). The
 full example is [examples/custom.toml](examples/custom.toml).
 
+## ✅ Work you can check
+
+agent-hopper follows the current Claude Code and Codex best practices for you, so a team you leave
+alone still delivers work that is shown to be right:
+
+- 🎯 **Done means something.** Every plan ends with *Done when*: the tests, commands and files that
+  will show it works. Whoever does the work runs them and reports their output; what it could not
+  check, it calls "not verified".
+- 🧪 **Your tests have the last word.** With `checks = ["pytest"]`, agent-hopper runs them itself
+  after the work and sends failures back, up to three times per message, before you are told. No
+  checks yet? `configure` and the first `agent-hopper` ask once, with the commands your project
+  suggests, and agents suggest the quick checks they keep running. Only you add them:
+  `agent-hopper checks add "python3 -m pytest -q"`.
+- 🔍 **Reviews by your standard.** Reviewers get the diff from git and your `REVIEW.md`: evidence
+  with `file:line`, no style nits. No `REVIEW.md`? agent-hopper offers to draft one from your
+  project's files, once.
+- 🛡️ **What cannot be undone is refused.** Force pushes, `reset --hard`, `git clean`, merges and
+  reading `.env` or your CLIs' sign-ins are denied in every session, even with full access.
+- 🌳 **Parallel without stepping on each other.** Subtasks of a role with `isolation = "worktree"`
+  each work in a git worktree of their own, and their changes come back as a patch.
+- 🩺 **`agent-hopper doctor`** looks at your AGENTS.md, CLAUDE.md, checks and review standard, and
+  says what to fix.
+
 ## 🧩 Works with
 
 | CLI | As the lead you talk to | As partner, fallback or team member |
@@ -185,9 +208,14 @@ More can be added as [plugins](docs/PLUGINS.md).
 | --- | --- |
 | `agent-hopper` | Opens the CLI of the role you talk to (such as Claude Code). With a pair, every message also goes to the partner. |
 | `solo: ...` | This message stays with the lead alone: faster and cheaper. |
+| `pair: ...` | This message goes to both, also when the lead normally decides (`partner_when = "auto"`). |
 | `agent-hopper -c` | Continue where you left off, with both members' sessions. |
 | `agent-hopper configure` | Change the team. Shows each subscription's quota while you choose. |
 | `agent-hopper quota` | Live quota of every subscription. |
+| `agent-hopper stats` | What your partner or critic changed about the work in this project. |
+| `agent-hopper stats --lessons` | What reviewers keep finding, to turn into tests or `REVIEW.md` lines. |
+| `agent-hopper doctor` | Is this project set up the way agents work best? Says what to fix. |
+| `agent-hopper checks add "..."` | Add a test or lint command that agent-hopper runs after the work. |
 
 ## 📖 Details
 
@@ -217,6 +245,36 @@ the partner works in the background:
   `partner_check` has the partner check the result itself (outputs, tests, metrics).
 - **`solo:`** keeps a message with Opus alone. Claude Code's Stop hook records Opus's answers, so
   the partner catches up on what it missed.
+- **Let the lead decide.** By default every message goes to both. With `partner_when = "auto"` you
+  just write, and the lead picks one of three for each message and tells you which:
+  - *alone*: questions and small work whose result it can verify by running it;
+  - *check*: clear but large or risky work, which the partner checks when it is done;
+  - *discuss*: design choices, unclear bugs and costly mistakes; both think it through first.
+- **Your tests have the last word.** With `checks`, agent-hopper runs your tests itself instead of
+  relying on what an agent says about them. A failing one sends the lead back to work, up to three
+  times per message, and the partner reads the output:
+
+  ```toml
+  partner_when = "auto"
+  checks = ["python3 -m unittest", "ruff check src"]
+  ```
+
+  They run when a message changed files (this needs a git project), without a shell, one command
+  per entry, and at most nine minutes in all. They work on any role, with or without a partner, but
+  run outside the agents' sandbox: see [SECURITY.md](SECURITY.md).
+- **Is the partner worth it?** `agent-hopper stats` answers that from your own work, without running
+  a model. Whenever the partner (or a critic) checks finished work, agent-hopper records its verdict,
+  the result of your `checks` and whether files changed afterwards:
+
+  ```bash
+  agent-hopper stats          # how often it approved, asked for changes, and what followed
+  agent-hopper stats --list   # each piece of work, with the problems it named
+  ```
+
+  Without `checks` and a git project it cannot tell better from worse. It does not measure what the
+  partner adds by planning along, and it counts only the partner's tokens, as its CLI reports them.
+  The record stays in `.agent-hopper/reviews.jsonl`.
+- **Fresh eyes:** the partner checks the work in a new session, not the one where it helped plan it.
 - **Quota:**
   - If the partner runs out, Opus carries on alone, unless the partner has `partner_fallbacks`:
     then the first one with quota stands in.
@@ -247,6 +305,7 @@ Every message goes to both models at once:
 
 A simple question skips steps 2 and 3. If one member runs out of quota, the other carries on alone
 and the missing one gets a summary when it is back. `/solo <message>` goes to the chair alone,
+`/pair <message>` to both when `partner_when = "auto"` leaves the choice to the chair,
 `/details` shows the last whole discussion, `/clear` starts over, and `agent-hopper chat -c`
 continues. Everything is also written to `.agent-hopper/logs/`.
 
@@ -290,8 +349,50 @@ fallbacks = [
 
 - **Out of quota:** each new job checks the primary first and moves to the next fallback.
 - **Quota back:** the next job starts on the primary again; a running job finishes where it is.
-- **Runs out mid-job:** the agent writes a handover note and the work moves on with it.
+- **Runs out mid-job:** the agent writes a handover note and the work moves on with it. agent-hopper
+  adds what it saw itself: the git state, the files, the last commands and the last test result.
 - **Follow-ups** continue the session of whichever agent did the work last.
+
+</details>
+
+<details>
+<summary><b>Safety, limits and parallel work</b>: <code>[safety]</code>, <code>auto</code>, <code>max_turns</code>, worktrees</summary>
+
+```toml
+[safety]
+# guard = false                      # on by default: see below
+deny = ["Bash(terraform apply*)"]     # more rules of your own, in Claude Code's syntax
+max_parallel = 3                     # subtasks in worktrees that may run at once
+
+[roles.lead]
+access = "auto"                      # Claude Code checks each risky command first
+max_turns = 80                       # a headless run stops here instead of going on and on
+sandbox = true                       # shell commands in Claude Code's OS sandbox
+
+[roles.video]
+isolation = "worktree"               # its subtasks work in a git worktree of their own
+```
+
+- **The guard** refuses, in every Claude Code session agent-hopper starts, whatever permission mode:
+  force pushes, `git reset --hard`, `git clean`, `git checkout -- …`, dropping stashes, `gh pr
+  merge`, and reading `.env`, `~/.ssh`, `~/.aws` and the Claude and Codex sign-in files. The rules
+  are given per session (`--settings`); your own settings files are not changed. A refused action
+  is reported, and the work goes on without it. Codex has no such rules: below `full` its sandbox
+  keeps it in the project.
+- **`access = "auto"`** sits between `workspace-write` and `full`: Claude Code's auto mode lets the
+  agent edit and run commands, and a classifier checks each risky one. Codex works as with
+  `workspace-write` (in its own CLI it asks you before it goes further).
+- **`max_turns`** caps one headless Claude Code run; a run that hits it says so.
+- **`sandbox = true`** runs Claude Code's shell commands in its OS-level sandbox, strictly (a
+  command it stops is not retried outside). Linux needs `bubblewrap` and `socat`.
+- **`isolation = "worktree"`**: each subtask for that role starts from your project as it is (the
+  last commit plus every change not committed yet), works in its own git worktree under
+  `.agent-hopper/worktrees/`, and its changes are applied to your folder when it is done. If they no
+  longer apply, nothing is changed: they are kept on a branch and as a `.patch` file. Ignored files
+  a subtask needs (such as `.env`) go in `.worktreeinclude`. Up to `max_parallel` run at once;
+  subtasks in your folder itself still run one at a time.
+- **Two failed fixes, then a fresh start.** When a reviewer sends the work back a third time, the
+  fix starts in a new session, told what was tried, instead of repeating itself in the old one.
 
 </details>
 
@@ -308,6 +409,10 @@ agent-hopper run --role lead "task"                                # skip the re
 agent-hopper run --no-review "task"                                # skip the critic
 agent-hopper run --from-handoff .agent-hopper/handoffs/<file>.md   # continue handed-over work
 agent-hopper run --provider codex --model gpt-6-luna "task"
+agent-hopper checks             # the commands run after each role's work (add "...", clear, --role)
+agent-hopper doctor             # how this project is set up for agents, and what to fix
+agent-hopper review-guide       # draft a REVIEW.md from this project's files (--write saves it)
+agent-hopper stats --lessons    # what reviewers keep finding
 agent-hopper providers          # installed plugins
 agent-hopper quota              # live quota per provider (Ctrl-C to quit)
 agent-hopper quota --once       # print once and exit
@@ -357,10 +462,10 @@ rules on automated use; see for example
 [OpenAI's terms of use](https://openai.com/policies/row-terms-of-use/). agent-hopper is an
 independent project, not made or endorsed by any of the providers.
 
-Agents run with the access you give them: `read-only`, `workspace-write` or `full`. With `full`,
-Claude Code runs with `--dangerously-skip-permissions` and Codex outside its sandbox, so they may
-run any command without asking. Use it only where that is what you want. See
-[SECURITY.md](SECURITY.md).
+Agents run with the access you give them: `read-only`, `workspace-write`, `auto` or `full`. With
+`full`, Claude Code runs with `--dangerously-skip-permissions` and Codex outside its sandbox, so they
+may run any command without asking; the guard rules still refuse what cannot be undone in Claude
+Code. Use it only where that is what you want, or try `auto`. See [SECURITY.md](SECURITY.md).
 
 </details>
 

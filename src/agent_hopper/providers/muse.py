@@ -55,6 +55,7 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 _ACCESS = {
     "read-only": ["--disable-write", "--disable-shell", "--approval-mode", "never"],
     "workspace-write": ["--disable-shell", "--approval-mode", "never"],
+    "auto": ["--disable-shell", "--approval-mode", "never"],  # no auto mode: as workspace-write
     "full": ["--yolo"],
 }
 _LIMIT_HINTS = ("402", "billing", "no_allowance", "allowance", "quota", "rate limit", "429", "usage limit")

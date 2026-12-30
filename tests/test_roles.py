@@ -122,7 +122,7 @@ class DelegationTests(unittest.TestCase):
         cfg = parse(CUSTOM.replace('[roles.video]\ndoes = "ffmpeg jobs"\nprovider = "a"\n',
                                    '[roles.video]\ndoes = "ffmpeg jobs"\nprovider = "a"\npartner = { provider = "b" }\n'))
         with tempfile.TemporaryDirectory() as d, mock.patch.object(pair, "Pair") as fake_pair:
-            fake_pair.return_value.turn.return_value = pair.TurnResult(answer="cut it", members=["a", "b"])
+            fake_pair.return_value.run.return_value = pair.TurnResult(answer="cut it", members=["a", "b"])
             ok, text = delegate.make_subtask_runner(cfg, Path(d), None)("video", "cut the clip")
         self.assertTrue(ok)
         self.assertEqual(fake_pair.call_args.kwargs["role"], "video")
@@ -211,10 +211,12 @@ class CustomWizardTests(unittest.TestCase):
             "architect", "designs things", "strong", "", "", "",   # name, does, strength, provider/model/effort
             "y", "", "", "",                                        # pair: partner beta big high
             "", "",                                                 # no fallbacks (lead, partner)
+            "auto",                                                 # when the partner joins
             "",                                                     # access
+            "",                                                     # checks: none
             "y",                                                    # another role
             "video", "ffmpeg jobs", "light", "", "", "",
-            "n", "", "full",
+            "n", "", "full", "ffprobe out.mp4",                      # checks: one command
             "n",                                                    # no more roles
             "video", "",                                            # architect -> video; video -> nobody
             "architect",                                            # talk to architect
@@ -227,13 +229,14 @@ class CustomWizardTests(unittest.TestCase):
         self.assertEqual(architect.delegates_to, ["video"])
         self.assertEqual((video.primary, video.access, video.delegates_to), (AgentSpec("alpha", "small", "low"),
                                                                              "full", None))
+        self.assertEqual((architect.checks, video.checks), ([], ["ffprobe out.mp4"]))
         self.assertFalse([i for i in config.validate(cfg, PROVIDERS) if i.level == "error"])
         self.assertEqual(parse(config.render(cfg)).roles, cfg.roles)
 
     def test_a_circle_is_broken_and_said(self):
         answers = iter(["custom",
-                        "x", "does x", "", "", "", "", "n", "", "",
-                        "y", "y", "does y", "", "", "", "", "n", "", "",
+                        "x", "does x", "", "", "", "", "n", "", "", "",
+                        "y", "y", "does y", "", "", "", "", "n", "", "", "",
                         "n",
                         "y", "x",                                  # x -> y, y -> x: a circle
                         ""])

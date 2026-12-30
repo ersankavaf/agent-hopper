@@ -172,7 +172,8 @@ ACCESS_HELP = {
     "read-only": "may read files, never change them",
     "workspace-write": "may edit files in the project folder (asks before other commands)",
     "full": "may run any command (tests, training, ffmpeg) without asking",
-}
+    "auto": "may edit and run commands; Claude Code checks each risky one first (others: as workspace-write)",
+}  # in the order they are offered: "auto" came last, so the numbers people know stay
 
 
 def choose(ask: Ask, say: Say, question: str, options: list[tuple[str, str]], default: str,
@@ -298,6 +299,17 @@ def pick_fallbacks(ask: Ask, say: Say, providers: dict[str, Provider],
             return picked
 
 
+PARTNER_WHEN_HELP = [
+    ("always", "every request goes to both: the most second opinions, the most quota"),
+    ("auto", "the lead decides: small jobs alone, risky ones checked, hard ones thought through together"),
+]
+
+
+def _ask_when(ask: Ask, say: Say, name: str, old: RoleConfig | None) -> str:
+    return choose(ask, say, f"\nWhen should {name}'s partner join?", PARTNER_WHEN_HELP,
+                  old.partner_when if old else "always")
+
+
 def _partner_default(others: dict[str, Provider], providers: dict[str, Provider],
                      quota: dict[str, QuotaReport | None] | None) -> str:
     """Another subscription with quota; else any with quota (same provider as
@@ -309,10 +321,10 @@ def _partner_default(others: dict[str, Provider], providers: dict[str, Provider]
 
 
 def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config | None = None,
-           quota: dict[str, QuotaReport | None] | None = None) -> Config:
+           quota: dict[str, QuotaReport | None] | None = None, suggest_checks: list[str] | None = None) -> Config:
     """The setup questions. `current` (the file being replaced) gives the
     defaults; `quota` (each provider's report, None: unknown) is shown next to
-    the subscriptions."""
+    the subscriptions; `suggest_checks`: test commands the project points to."""
     if not providers:
         raise ConfigError("no provider CLI is installed; install one first, such as Claude Code or Codex "
                           "(see: agent-hopper providers)")
@@ -328,7 +340,7 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
         say("")
         return interactive(providers, ask, say, quota)
     if setup == "custom":
-        return custom(providers, ask, say, current, quota)
+        return custom(providers, ask, say, current, quota, suggest_checks)
     if len(providers) < 2:
         say("\nOnly one subscription is installed: both members of the pair will use it. "
             "Install a second CLI (such as Codex) for two different models.")
@@ -350,8 +362,10 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
                                        current=old_lead.partner_fallbacks if old_lead else None,
                                        avoid=(partner.provider, chair.provider))
 
+    when = _ask_when(ask, say, "the lead", old_lead)
+
     access = choose(ask, say, "\nWhat may they do in your project?",
-                    [(a, ACCESS_HELP[a]) for a in ACCESS_LEVELS],
+                    [(a, ACCESS_HELP[a]) for a in ACCESS_HELP],
                     (old_lead.access if old_lead and old_lead.access else "workspace-write"))
     rounds_default = str(old_lead.critic_rounds if old_lead else 2)
     while True:
@@ -359,14 +373,34 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
         if rounds.isdigit() and 1 <= int(rounds) <= 10:
             break
         say("  a number from 1 to 10, please")
+    checks = ask_checks(ask, say, list(old_lead.checks) if old_lead else list(suggest_checks or []))
 
     handover = current.handover if current else HandoverRules()
     used = dict.fromkeys(s.provider for s in [chair, partner, *lead_fallbacks, *partner_fallbacks])
     return Config(providers={n: (current.providers.get(n) if current and n in current.providers else None)
                              or ProviderSettings() for n in used},
                   roles={"lead": RoleConfig("lead", chair, lead_fallbacks, None, int(rounds), access, partner,
-                                            partner_fallbacks)},
+                                            partner_fallbacks, partner_when=when, checks=checks)},
                   handover=handover)
+
+
+def ask_checks(ask: Ask, say: Say, default: list[str]) -> list[str]:
+    """The commands agent-hopper runs itself after the work (checks.py)."""
+    from .checks import split_command
+    say("\nYour tests and linters, which agent-hopper runs itself after each change, so that the work does not "
+        "rest on what an agent says about it. Separate commands with ';', or answer 'none'.")
+    while True:
+        answer = ask("Checks", "; ".join(default) if default else "none").strip()
+        if answer.lower() in ("", "none", "-"):
+            return []
+        commands = [c.strip() for c in answer.split(";") if c.strip()]
+        try:
+            for c in commands:
+                split_command(c)
+        except ValueError as exc:
+            say(f"  {exc}")
+            continue
+        return commands
 
 
 # ------------------------------------------------------------- your own team
@@ -386,7 +420,7 @@ def _ask_name(ask: Ask, say: Say, taken: list[str], default: str) -> str:
 
 
 def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: str,
-              old: RoleConfig | None) -> RoleConfig:
+              old: RoleConfig | None, suggest_checks: list[str] | None = None) -> RoleConfig:
     does = ""
     while not does:
         does = ask(f"What does {name} do? (one sentence; the team picks roles by it)",
@@ -398,7 +432,7 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
     primary = _pick_agent(ask, say, providers, name, old.primary if old else None, quota=quota, lead=True, tier=tier)
     paired = yes(ask(f"\nShould {name} work as a pair, with a partner from another subscription that thinks "
                      f"along and checks the result? (y/n)", "y" if old and old.partner else "n"))
-    partner, partner_fallbacks = None, []
+    partner, partner_fallbacks, when = None, [], "always"
     if paired:
         others = {n: p for n, p in providers.items() if n != primary.provider} or providers
         partner = _pick_agent(ask, say, {**others, **providers}, f"{name}'s partner",
@@ -414,15 +448,18 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
                                            alone=f"{name} carries on alone, without a second opinion",
                                            current=old.partner_fallbacks if old else None, tier=tier,
                                            avoid=(partner.provider, primary.provider))
+        when = _ask_when(ask, say, name, old)
     access = choose(ask, say, f"\nWhat may {name} do in your project?",
-                    [(a, ACCESS_HELP[a]) for a in ACCESS_LEVELS],
+                    [(a, ACCESS_HELP[a]) for a in ACCESS_HELP],
                     (old.access if old and old.access else "workspace-write"))
+    checks = [] if access == "read-only" else \
+        ask_checks(ask, say, list(old.checks) if old else list(suggest_checks or []))
     return RoleConfig(name, primary, fallbacks, None, old.critic_rounds if old else 2, access, partner,
-                      partner_fallbacks, does=does)
+                      partner_fallbacks, does=does, partner_when=when, checks=checks)
 
 
 def custom(providers: dict[str, Provider], ask: Ask, say: Say, current: Config | None = None,
-           quota: dict[str, QuotaReport | None] | None = None) -> Config:
+           quota: dict[str, QuotaReport | None] | None = None, suggest_checks: list[str] | None = None) -> Config:
     """Your own team: roles one by one, who hands work to whom, who you talk to."""
     old_roles = {n: r for n, r in (current.roles.items() if current else []) if n != RECEPTIONIST}
     say("\nAdd your roles one by one. A role is one job in the team, done by one agent or a pair.")
@@ -433,7 +470,7 @@ def custom(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
     while True:
         default = next((n for n in defaults if n not in roles), "") if old_roles or not roles else ""
         name = _ask_name(ask, say, list(roles), default)
-        roles[name] = _ask_role(ask, say, providers, quota, name, old_roles.get(name))
+        roles[name] = _ask_role(ask, say, providers, quota, name, old_roles.get(name), suggest_checks)
         if not yes(ask("\nAdd another role? (y/n)", "y" if any(n not in roles for n in defaults) else "n")):
             break
 

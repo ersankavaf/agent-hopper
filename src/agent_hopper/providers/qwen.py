@@ -37,6 +37,7 @@ WRITE_TOOLS = ("write_file", "edit", "replace", "notebook_edit")
 _ACCESS = {
     "read-only": ("default", READ_TOOLS),
     "workspace-write": ("auto-edit", READ_TOOLS),  # auto-edit approves file edits, not shell
+    "auto": ("auto-edit", READ_TOOLS),  # no auto mode: as workspace-write
     "full": ("yolo", ()),
 }
 _LIMIT_HINTS = ("quota", "rate limit", "429", "usage limit", "limit exceeded", "insufficient balance",

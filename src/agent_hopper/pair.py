@@ -19,7 +19,8 @@ Each user message goes to both members at once:
                 videos, ...), both agree and nothing is
                 left for the user to choose: the chair does the work in its own
                 session (it remembers the discussion), and the partner checks the
-                result in its own session: the output, not the code, which it reads
+                result in a new session, so that it judges the work and not the plan
+                it helped to make: the output, not the code, which it reads
                 only where it matters. If the chair runs out of quota, the partner
                 takes over, and then nobody reviews the work.
   5. results    after the work, both look at the results themselves (outputs,
@@ -34,6 +35,11 @@ Quota: member A is [lead.primary, *lead.fallbacks] (the first with quota),
 member B is [lead.partner, *lead.partner_fallbacks]. A member whose agents are all out of quota sits the
 turn out, and the other one works alone (no review). When it is back, it gets
 what happened while it was away, so the two stay in step.
+
+partner_when = "auto" (Pair.run) lets the chair decide per message: alone, alone
+with the partner checking the result, or the whole discussion above. The chair
+decides and, unless it is a discussion, works in the same step, so a simple
+request costs one run of one agent.
 
 `/solo <message>` in the chat (Pair.solo) skips all of this: only the chair
 gets the message, in its own session, and does the work directly, without
@@ -53,6 +59,7 @@ import json
 import os
 import re
 import threading
+import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -60,8 +67,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import checks as checks_mod
 from . import config as config_mod
-from . import orchestrator
+from . import impact, orchestrator
 from . import run as run_mod
 from .config import AgentSpec, Config, RoleConfig
 from .handover import HandoverRunner
@@ -90,13 +98,54 @@ DIRECT_SYSTEM = """You are the lead engineer of the user's project. agent-hopper
 work as a pair with {other}, but the user sent this message to you alone: no discussion with your \
 partner and no review. Answer the user in the language they write in."""
 
+# When a second model is worth its time; the lead's own CLI uses the same text (front.py).
+WHEN_PARTNER = """- **discuss**: a second view could change what gets done. Several designs are workable and the choice \
+matters, the cause of a problem is unclear, the request can be read in different ways, or a mistake would be costly or \
+hard to undo (data, money, security, public interfaces, migrations, concurrency).
+- **check**: what to do is clear, but the work is large or touches risky code, or your own tests cannot show that it \
+is right. You do it alone and your partner checks the result.
+- **alone**: small talk, questions you can answer from the code, and work that is small or mechanical and whose \
+result you can verify yourself by running it.
+How long the message is says nothing about this: look at the code first when you cannot tell. Being able to do the \
+work is no reason to choose "alone"; being able to show that it is right is. If you are between two, take the one \
+with more of your partner. If the user says who should do it, do that."""
+
+AUTO_SYSTEM = """You are the lead engineer of the user's project. agent-hopper runs you. You can bring in a partner, \
+{other}, a model from another company, and you decide for each message whether that is worth it. Answer the user in \
+the language they write in."""
+
+AUTO = """{context}# The user's message
+
+{message}
+
+# First decide whether your partner joins
+
+Your partner has not seen this message.
+
+{when}
+
+If it is "discuss", stop there: change nothing, write no proposal, and reply with only this line of JSON. You will \
+then both think it through.
+{{"partner": "discuss", "why": "<one short sentence, in the user's language>"}}
+
+Otherwise handle the message now. Answer, or, if the user asked for work, do it: change files and run commands, tests \
+and tools as needed, then check the result. If the user has something to choose first, ask instead of doing it. If the \
+work turns out harder than it looked before you have changed anything, you can still choose "discuss". Before you change \
+anything, settle what done means: the check that will show the work is right (a test, a command and its expected \
+output, a file to look at). If you did work, end with a short report: what you changed, the commands you ran with the \
+key lines of their output, and the files it produced. Something you did not check with a command is "not verified": \
+say so. {suggest} End with one line of JSON, nothing after it:
+{{"partner": "check" or "alone", "why": "<one short sentence, in the user's language>"}}
+"""
+
 DIRECT = """{context}# The user's message (to you alone)
 
 {message}
 
 Handle it directly. Answer, or, if the user asks for work, do it yourself now: change files and run \
 commands, tests and tools as needed, then check the result. If you did work, end with a short report: \
-what you changed, the commands you ran with the key lines of their output, and the files it produced.
+what you changed, the commands you ran with the key lines of their output, and the files it produced. \
+Something you did not check with a command is "not verified": say so. {suggest}
 """
 
 PROPOSE = """{context}# The user's message
@@ -111,6 +160,8 @@ Research what you need: read the code and docs, and run read-only checks. Do not
 Then write your answer in Markdown:
 - what the user wants, as you understand it
 - your proposal: what to do and why, concretely (files, steps)
+- done when: how anyone can see that it works (a test to run, a command and its expected output, a file to look \
+at), if there is work to do
 - alternatives worth considering, with their trade-offs
 - risks, and questions the user has to decide
 For small talk or a plain question, just answer briefly.
@@ -131,7 +182,8 @@ Then answer in Markdown: your recommendation and why, alternatives with trade-of
 user has to decide. For small talk or a plain question, just answer briefly.
 
 End with one line of JSON, nothing after it:
-{{"act": true or false, "plan": "<if act: a complete, self-contained implementation plan in English>"}}
+{{"act": true or false, "plan": "<if act: a complete, self-contained implementation plan in English, ending with \
+'Done when:' and the checks that will show it works>"}}
 - act: true only when the user asked for work to be done (code, commands, tests, videos, files) and \
 nothing is left for the user to choose.
 """
@@ -172,25 +224,33 @@ Sections:
 - **Alternatives**: other workable options and their trade-offs (leave out if there are none)
 - **Where we differ**: each side's view, put fairly, if you still disagree (leave out if you agree)
 - **Plan**: the concrete steps, if there is work to do
+- **Done when**: the checks that will show the work is right (tests, commands and their expected output, files to \
+look at), if there is work to do
 - **Questions for you**: what the user has to decide, if anything
 Present your partner's view as fairly as your own.
 
 End with one line of JSON, nothing after it:
-{{"next": "implement" or "ask_user", "plan": "<a complete, self-contained implementation plan in English>"}}
+{{"next": "implement" or "ask_user", "plan": "<a complete, self-contained implementation plan in English, ending \
+with 'Done when:' and the checks that will show it works>"}}
 - next: "implement" only when the user asked for this work, you both agree, and nothing is left \
 for the user to choose. Otherwise "ask_user": the user decides first.
 """
 
 IMPLEMENT = """The pair agreed on what to do, and the user asked for it. Do it now, all of it yourself: \
 change files, run commands, tests and tools such as ffmpeg as the plan needs. Follow the plan, check \
-the result (run the tests, look at the output files).
-
+the result (run the tests, look at the output files), and run every check under "Done when" before you report.
+{plan_file}
 Your partner will check the result, not read all of your code, so end with a report it can verify:
 - what you did, and the files you changed
 - the commands you ran (tests, scripts, ffmpeg, ...) and the key lines of their output
 - the files the work produced (videos, images, logs, metrics), with their paths
 - what is risky or unusual, and where in the code it is
-- how to check that it works Write the report in the language of the user's message:
+- how to check that it works
+- each "Done when" check with its result; one you could not run is "not verified", with the reason
+
+{suggest}
+
+Write the report in the language of the user's message:
 
 > {message}
 
@@ -199,15 +259,20 @@ Your partner will check the result, not read all of your code, so end with a rep
 {plan}
 """
 
-RESULT_REVIEW = """Your partner has done the work the two of you agreed on. Check the result. Do not \
+RESULT_REVIEW = """Your partner has done the work described below. Check the result. Do not \
 fix anything yourself and do not change any files.
 
 Judge the outcome, not the code style:
-- Does the result do what the user asked and what you agreed on?
+- Does the result do what the task says, and does it pass the plan's "Done when" checks? A claim without the \
+command and its output is not evidence.
 - Look at the evidence yourself: the files it produced (videos, images, logs, metrics), and the \
 test and command output. Run quick read-only checks where that helps. The report may be incomplete \
 or wrong.
 - Read the code only where it matters: tricky logic, risky changes, or where the result looks wrong.
+- For each problem say where it is (file:line, or the output file) and how to see it: the command or input, and the \
+wrong result. If you could not confirm it, say that too. When the same mistake is in several places, say so, so \
+that the fix covers all of them.
+- Skip style and extras the task did not ask for. Mark minor points "minor:", and give five of them at most.
 
 Reply with JSON only, no other text:
 {{"verdict": "approve" or "revise", "issues": ["<specific, actionable problem with the result>", ...]}}
@@ -404,7 +469,7 @@ class PairStore:
         """Append a turn numbered after the last one; returns its number."""
         with self.lock():
             turns = self.turns()
-            turn = {**turn, "n": (turns[-1]["n"] if turns else 0) + 1}
+            turn = {**turn, "n": (turns[-1]["n"] if turns else 0) + 1, "id": uuid.uuid4().hex}
             self.add_turn(turn)
             return turn["n"]
 
@@ -478,8 +543,10 @@ class Pair:
         self.on_answer = on_answer or (lambda text: None)
         self.step_timeout = step_timeout
         self.store = PairStore(opts.workdir, role)
-        self.a = Member("a", RoleConfig(role, rc.primary, list(rc.fallbacks)))
-        self.b = Member("b", RoleConfig(f"{role}-partner", rc.partner, list(rc.partner_fallbacks)))
+        limits = {"max_turns": rc.max_turns, "sandbox": rc.sandbox}
+        self.a = Member("a", RoleConfig(role, rc.primary, list(rc.fallbacks), **limits))
+        self.b = Member("b", RoleConfig(f"{role}-partner", rc.partner, list(rc.partner_fallbacks), **limits))
+        self.main = self.a  # who does the work; the other one is the second mind
         self.last: dict[str, Any] = {}  # the last turn's full discussion, for /details
         self._last_text: dict[str, str] = {}
         self._turn_log: Path | None = None
@@ -529,8 +596,13 @@ class Pair:
             who = turn.get("front") or ", ".join(turn.get("members") or [])
             parts += ["", f"**The answer** ({who}):" if turn.get("front") else
                       f"**The pair's answer** ({who}):", "", turn["answer"][:2500]]
+        if turn.get("checks"):
+            parts += ["", f"**The project's checks:** {turn['checks'][:500]}"]
         if turn.get("impl"):
             parts += ["", f"**Implementation:** {turn['impl'][:1500]}"]
+        if turn.get("front") and not turn.get("answer"):
+            parts += ["", "_(no answer was recorded: the lead was probably cut off here, so its work may be "
+                          "half-done)_"]
         return "\n".join(parts)
 
     def _context(self, m: Member, turns: list[dict[str, Any]], *, fresh: bool) -> str:
@@ -556,10 +628,12 @@ class Pair:
         runner = HandoverRunner(m.chain, self.cfg.handover, self.providers, workdir=self.opts.workdir,
                                 access=access, timeout=self.step_timeout, poll_interval=self.opts.poll_interval,
                                 system_prompt=system, on_event=lambda spec, event: self.on_event(m, spec, event),
-                                on_notice=lambda text: None)
+                                on_notice=lambda text: None, safety=self.cfg.safety)
         resume = (m.spec, m.session) if m.spec and m.session else None
         self._last_text.pop(m.key, None)
         chain = runner.run(prompt, prompt=prompt, resume=resume, fresh_prompt=fresh_prompt)
+        if m is not self.main and not self._other(m).out:  # what a second mind costs (impact.py)
+            impact.Ledger(self.opts.workdir).tokens(m.name, "discussion", impact.chain_tokens(chain, self.providers))
         for path in chain.handoffs:  # a discussion step has nothing to hand over
             path.unlink(missing_ok=True)
         ran = next((a for a in reversed(chain.attempts) if a.result), None)
@@ -634,6 +708,12 @@ class Pair:
 
     def final_text(self, m: Member) -> str:
         return self._final_text(m)
+
+    def run(self, message: str) -> TurnResult:
+        """One message, the way the role's `partner_when` says."""
+        if self.lead.partner_when == "auto" and self.opts.review and all(self._available(m) for m in self.members):
+            return self._direct(message, auto=True)
+        return self.turn(message)
 
     def turn(self, message: str) -> TurnResult:
         turns = self.store.turns()
@@ -738,27 +818,98 @@ class Pair:
         """`/solo`: only the chair gets the message and handles it directly
         (works if asked), with no discussion and no review. If the chair is
         out of quota, the partner does. The other member is told next turn."""
+        return self._direct(message, auto=False)
+
+    def _direct(self, message: str, *, auto: bool) -> TurnResult:
+        """One member handles the message in one go. auto: it first decides
+        whether its partner joins; for "discuss" the message then goes through
+        a normal turn, for "check" the partner reviews the finished work."""
         turns = self.store.turns()
         n = (turns[-1]["n"] if turns else 0) + 1
         log = self._open_log(n, message)
         self.last = {"n": n, "user": message, "steps": []}
         self._turn_log = log
-        access = config_mod.effective_access(self.lead.access, self.opts.access)
-        for m in (self.a, self.b):
-            if m is self.b:
-                self.notice(f"pair: {self.a.name} is out ({self.a.out}); {m.name} takes this message")
-            else:
-                self.notice(f"solo: only {m.name}")
-            if self._ask(m, DIRECT.format(context=self._context(m, turns, fresh=False), message=message),
-                         fresh_prompt=DIRECT.format(context=self._context(m, turns, fresh=True), message=message),
-                         system=DIRECT_SYSTEM.format(other=self._other(m).name), access=access):
-                m.out = None
-                text = self._final_text(m).strip() or "(no answer)"
-                self._record(m, "solo", text)
-                return self._finish(n, message, TurnResult(text, [m.name], solo=True, log=log), took_part=[m])
-            if m.out != "out of quota":  # a real failure: another agent would not help
-                break
-        return self._nobody(n, message, log)
+        doer = self.a
+        if not self._available(self.a) and self._available(self.b):
+            self.a.out, doer = "out of quota", self.b
+            self.notice(f"pair: {self.a.name} is out ({self.a.out}); {doer.name} takes this message")
+        else:
+            self.notice(f"pair: {doer.name} decides whether {self._other(doer).name} joins" if auto else
+                        f"solo: only {doer.name}")
+        other = self._other(doer)
+        decided: dict[str, Any] = {}
+
+        def wants_check(chain) -> bool:
+            decided.update(split_meta(chain.final_text, {"partner"})[1])
+            return self._choice(decided) == "check"
+
+        def prompt(fresh: bool) -> str:
+            context = self._context(doer, turns, fresh=fresh)
+            if auto:
+                return AUTO.format(context=context, message=message, when=WHEN_PARTNER, suggest=checks_mod.SUGGEST)
+            return DIRECT.format(context=context, message=message, suggest=checks_mod.SUGGEST)
+
+        role = self._work_role(doer, other if auto else None)
+        system = (AUTO_SYSTEM if auto else DIRECT_SYSTEM).format(other=other.name)
+        opts = dataclasses.replace(self.opts, review=auto and self.opts.review,
+                                   system="\n\n".join(s for s in (system, self.opts.system) if s))
+        _, reviewed = orchestrator.run_role(
+            dataclasses.replace(self.cfg, roles={**self.cfg.roles, self.role: role}), self.role, message,
+            providers=self.providers, opts=opts, on_event=lambda spec, event: self.on_event(doer, spec, event),
+            on_notice=self.notice, prompt=prompt(False), fresh_prompt=prompt(True),
+            resume=(role.primary, doer.session) if doer.session else None,
+            critic_prompt=RESULT_REVIEW, review=wants_check if auto else None)
+        chain = reviewed.chain
+        session = orchestrator.last_session(reviewed)
+        worker = next((a.agent for a in reversed(chain.attempts) if a.result), role.primary)
+        if chain.ok and worker != role.primary and worker in (other.chain.primary, *other.chain.fallbacks):
+            doer.out, doer, other = "out of quota", other, doer
+        if not reviewed.chains[0].ok:
+            doer.out = "out of quota" if chain.out_of_quota else \
+                (chain.final.error if chain.final and chain.final.error else "failed")[:200]
+            if chain.out_of_quota:
+                other.out = "out of quota"
+            return self._nobody(n, message, log)
+        doer.out, doer.spec = None, worker
+        if session and session[0] == worker:
+            doer.session = session[1]
+
+        texts = [split_meta(c.final_text, {"partner"})[0] for c in reviewed.chains if c.ok]
+        choice, why = self._choice(decided), str(decided.get("why") or "").strip()
+        if auto:
+            self.notice(f"pair: {doer.name} chose: {choice}" + (f" ({why})" if why else ""))
+            self._record(doer, f"decision: {choice}", why)
+        if auto and choice == "discuss":
+            doer.seen = n - 1  # it has just been told the earlier turns
+            log.unlink(missing_ok=True)
+            return self.turn(message)
+        text = "\n\n---\n\n".join(t for t in texts if t) or "(no answer)"
+        self._tell_suggested(text)
+        self._record(doer, "solo", text)
+        members = [doer.name] + ([other.name] if any(r.verdict for r in reviewed.reviews) else [])
+        result = TurnResult(text, members, solo=len(members) == 1, log=log)
+        if reviewed.checks or reviewed.reviews:
+            result.implemented, result.impl_ok = True, chain.ok
+            result.impl_status = orchestrator.status_line(role, reviewed, opts)
+            if reviewed.open_issues:
+                result.answer += "\n\n**Still open:**\n\n" + "\n".join(f"- {i}" for i in reviewed.open_issues)
+        return self._finish(n, message, result, took_part=[doer])
+
+    @staticmethod
+    def _choice(meta: dict[str, Any]) -> str:
+        """What the lead decided; without a readable decision the partner checks
+        the work, which is the safe side."""
+        choice = str(meta.get("partner", "")).strip().lower()
+        return choice if choice in ("discuss", "check", "alone") else "check"
+
+    def _work_role(self, doer: Member, checker: Member | None) -> RoleConfig:
+        """The role as `doer` works in it, reviewed by `checker`. If the doer runs
+        out mid-work, the other member takes over first: it knows the discussion."""
+        spec, other = doer.spec or doer.chain.primary, self._other(doer)
+        order = [other.spec, other.chain.primary, *other.chain.fallbacks, doer.chain.primary, *doer.chain.fallbacks]
+        return dataclasses.replace(
+            self.lead, primary=spec, fallbacks=[s for s in dict.fromkeys(x for x in order if x) if s != spec],
+            critic=(checker.spec or checker.chain.primary) if checker else None, partner=None, partner_fallbacks=[])
 
     def _nobody(self, n: int, message: str, log: Path) -> TurnResult:
         answer = "Both members of the pair are unavailable: " + "; ".join(
@@ -793,38 +944,58 @@ class Pair:
     # ----------------------------------------------------- implementation
 
     def _implement(self, result: TurnResult, doer: Member, checker: Member | None, plan: str, message: str) -> None:
-        """The doer implements in its own session; the checker reviews in its own."""
+        """The doer implements in its own session. The checker reviews in a new
+        one: where it helped to make the plan, it would tend to defend it."""
         self._show(result)
-        lead = self.lead
-        doer_spec = doer.spec or doer.chain.primary
-        other = self._other(doer)
-        # If the doer runs out mid-work, the other member takes over first: it knows the discussion.
-        order = [other.spec, other.chain.primary, *other.chain.fallbacks, doer.chain.primary, *doer.chain.fallbacks]
-        fallbacks = [s for s in dict.fromkeys(x for x in order if x) if s != doer_spec]
-        role = dataclasses.replace(lead, primary=doer_spec, fallbacks=fallbacks,
-                                   critic=checker.spec if checker else None, partner=None, partner_fallbacks=[])
+        role = self._work_role(doer, checker)
+        doer_spec = role.primary
         cfg = dataclasses.replace(self.cfg, roles={**self.cfg.roles, self.role: role})
         self.notice(f"pair: {doer.name} implements" + (f", {checker.name} reviews" if checker else ""))
         task = f"{plan}\n\n(The user's request: {message[:1000]})"
         resume = (doer_spec, doer.session) if doer.session else None
-        critic_resume = checker.session if checker and checker.spec == role.critic else None
         _, reviewed = orchestrator.run_role(cfg, self.role, task, providers=self.providers, opts=self.opts,
                                             on_event=self.on_impl_event, on_notice=self.notice,
-                                            prompt=IMPLEMENT.format(plan=plan, message=_quote(message)),
+                                            prompt=IMPLEMENT.format(plan=plan, message=_quote(message),
+                                                                    plan_file=self._plan_file(plan),
+                                                                    suggest=checks_mod.SUGGEST),
                                             resume=resume,
-                                            critic_resume=critic_resume, critic_prompt=RESULT_REVIEW)
+                                            critic_prompt=RESULT_REVIEW)
         session = orchestrator.last_session(reviewed)
         if session and session[0] == doer_spec:
             doer.session = session[1]
-        if checker and reviewed.critic_session:
-            checker.session = reviewed.critic_session
         result.implemented = True
         result.impl_ok = reviewed.chain.ok
         result.impl_status = orchestrator.status_line(role, reviewed, self.opts)
         report = reviewed.final_text.strip()
+        self._tell_suggested(report)
         result.answer += ("\n\n---\n\n**Implementation** (" + result.impl_status + ")\n\n" + report) if report \
             else f"\n\n---\n\n**Implementation:** {result.impl_status}"
-        self._debrief(result, report or result.impl_status, message)
+        # The check ran in a session of its own, so tell both what came out of it.
+        seen = f"{report or '(no report)'}\n\nStatus: {result.impl_status}"
+        if reviewed.open_issues:
+            seen += "\n\nStill open after the check:\n" + "\n".join(f"- {i}" for i in reviewed.open_issues)
+        if evidence := checks_mod.report(reviewed.checks):
+            seen += "\n\n" + evidence
+        self._debrief(result, seen, message)
+
+    def _tell_suggested(self, report: str) -> None:
+        """An agent's suggested checks go to the user, who decides; none is added by itself."""
+        for command in checks_mod.suggested(report, self.lead.checks):
+            self.notice(f"{self.role}: suggested check, not added: {command}   "
+                        f"(add it: agent-hopper checks add '{command}')")
+
+    def _plan_file(self, plan: str) -> str:
+        """Keep the agreed plan in the project's state folder, so work that is
+        handed over or picked up later starts from it. Returns the prompt's line."""
+        n = self.last.get("n") or 0
+        path = pair_dir(self.opts.workdir, self.role) / "plans" / f"turn-{n}.md"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"# Plan (turn {n})\n\n{plan.strip()}\n", encoding="utf-8")
+        except OSError:
+            return ""
+        return (f"\nThe plan is also in {path}. For work with more than a few steps, tick each step off there "
+                "(\"- [x]\") as you finish it, so that whoever continues after a handover knows where you stood.\n")
 
     # ------------------------------------------------------------ results
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,7 +24,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(parse_verdict('{"verdict": "approve", "issues": []}'), (APPROVE, []))
         self.assertEqual(parse_verdict('Result:\n```json\n{"verdict":"REVISE","issues":["x {y}"]}\n```'),
                          (REVISE, ["x {y}"]))
-        self.assertEqual(parse_verdict('{"verdict": "revise", "issues": []}'), (APPROVE, []))
+        self.assertEqual(parse_verdict('{"verdict": "revise", "issues": []}'), (REVISE, []))
         self.assertIsNone(parse_verdict("looks fine to me"))
         self.assertIsNone(parse_verdict('{"verdict": "maybe"}'))
 
@@ -35,9 +37,10 @@ class LoopTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_loop(self, actor, critic, *, rounds=2, fallback=None, review=True):
+    def run_loop(self, actor, critic, *, rounds=2, fallback=None, review=True, checks=()):
         fallbacks = [AgentSpec(fallback.name, "m")] if fallback else []
-        role = RoleConfig("lead", AgentSpec(actor.name, "m"), fallbacks, AgentSpec(critic.name, "m"), rounds)
+        role = RoleConfig("lead", AgentSpec(actor.name, "m"), fallbacks, AgentSpec(critic.name, "m"), rounds,
+                          checks=list(checks))
         providers = {p.name: p for p in (actor, critic, fallback) if p}
         runner = ReviewedRunner(role, RULES, providers, workdir=Path(self.tmp.name), poll_interval=30,
                                 on_notice=self.notices.append)
@@ -71,6 +74,44 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(recheck.resume, "c1")
         self.assertIn("v2 fixed", recheck.prompt)
         self.assertEqual([r.verdict for r in res.reviews], [REVISE, APPROVE])
+
+    def test_a_revise_without_issues_is_not_an_approval(self):
+        actor = FakeProvider("a", [[init("s1"), done("v1", session="s1")]])
+        res = self.run_loop(actor, FakeProvider("c", [verdict("revise")]))
+        self.assertTrue(res.ok)
+        self.assertIsNone(res.approved)
+        self.assertIn("named none", res.summary())
+        self.assertEqual(len(actor.requests), 1)
+
+    def test_the_actor_may_reject_an_issue_with_evidence(self):
+        actor = FakeProvider("a", [[init("s1"), done("v1", session="s1")], [init("s1"), done("v2", session="s1")]])
+        critic = FakeProvider("c", [verdict("revise", "x"), verdict("approve")])
+        self.run_loop(actor, critic)
+        self.assertIn("give your evidence", actor.requests[1].prompt)
+        self.assertIn("if its evidence holds, drop that issue", critic.requests[1].prompt)
+
+    def test_a_failing_check_goes_back_before_the_critic_is_asked(self):
+        flag = Path(self.tmp.name) / "count"
+        script = ("import pathlib,sys; p=pathlib.Path('count'); n=len(p.read_text()) if p.exists() else 0; "
+                  "p.write_text('x'*(n+1)); print('run', n+1); sys.exit(1 if n == 0 else 0)")
+        actor = FakeProvider("a", [[init("s1"), done("all tests pass", session="s1")],
+                                   [init("s1"), done("now they do", session="s1")]])
+        critic = FakeProvider("c", [verdict("approve")])
+        res = self.run_loop(actor, critic, checks=[shlex.join([sys.executable, "-c", script])])
+        self.assertTrue(res.approved)
+        self.assertEqual(flag.read_text(), "xx")
+        self.assertIn("exit code 1", actor.requests[1].prompt)
+        self.assertEqual(actor.requests[1].resume, "s1")
+        self.assertIn("Checks run by agent-hopper", critic.requests[0].prompt)
+        self.assertIn("run 2", critic.requests[0].prompt)
+
+    def test_a_check_that_still_fails_beats_an_approval(self):
+        actor = FakeProvider("a", [[init("s1"), done("v1", session="s1")], [init("s1"), done("v2", session="s1")]])
+        res = self.run_loop(actor, FakeProvider("c", [verdict("approve")]),
+                            checks=[shlex.join([sys.executable, "-c", "import sys; sys.exit(3)"])])
+        self.assertIs(res.approved, False)
+        self.assertIn("exit code 3", res.summary())
+        self.assertIn("exit code 3", res.open_issues[0])
 
     def test_rounds_run_out(self):
         actor = FakeProvider("a", [[init("s1"), done("v1", session="s1")],

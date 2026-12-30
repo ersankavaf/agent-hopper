@@ -125,6 +125,10 @@ bildirir, başka her şey çalışır.
 **`RunResult`** (akış bitince `run.result`): `ok`, `final_text`, `session_id`,
 `quota_exhausted`, `error`, `usage`, `quota`, `exit_code`, `duration_s`.
 
+`count_tokens(usage)`, `usage`'ı `input` / `cached` / `output` sayılarına çevirir (`agent-hopper stats`
+için). CLI'ınız `input_tokens`, `cache_read_input_tokens`, `output_tokens` dışında adlar kullanıyorsa ya da
+önbelleği `input_tokens` içinde sayıyorsa bunu yeniden tanımlayın.
+
 **Kurallar:**
 - **`access` en sıkı bayraklarla uygulanmalı**: `read-only` (sadece okuma),
   `workspace-write` (çalışma klasörüne yazma), `full` (her şey). İzin verilmeyen

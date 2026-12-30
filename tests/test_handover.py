@@ -21,7 +21,7 @@ from agent_hopper.handover import (
 from agent_hopper.providers import claude
 from agent_hopper.providers.base import Provider
 from agent_hopper.quota import FIVE_HOUR, WEEKLY, QuotaReport, QuotaWindow
-from agent_hopper.run import TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun
+from agent_hopper.run import TOOL_CALL, TOOL_RESULT, AgentEvent, JsonlAgentRun, shorten
 
 RULES = HandoverRules(wrap_up_remaining=0.05, switch_remaining=0.03)
 
@@ -114,6 +114,27 @@ class HandoffTests(unittest.TestCase):
         self.assertIn("/w/a.py", h.effective_note)
         self.assertIn("no quota left", h.effective_note)
 
+    def test_commands_and_the_last_check_are_recorded(self):
+        a = Activity()
+        for i, (cmd, ok, code, out) in enumerate([("python3 -m unittest", False, 1, "x" * 5000 + "\nFAILED (failures=2)"),
+                                                  ("ls", True, 0, "a.py")]):
+            a.add(AgentEvent(TOOL_CALL, cmd, {"name": "shell", "input": {"command": cmd}, "id": f"c{i}"}))
+            a.add(AgentEvent(TOOL_RESULT, shorten(out), {"id": f"c{i}", "ok": ok, "exit_code": code}))
+        a.add(AgentEvent(TOOL_CALL, "sleep", {"name": "Bash", "input": {"command": "sleep 9"}, "id": "c9"}))
+        note = Handoff("t", "lead", AgentSpec("a"), None, "", "my note", a, git_status=" M a.py",
+                       git_head="abc123 Start").full_note
+        self.assertTrue(note.startswith("my note"))
+        self.assertIn("The last check it ran, `python3 -m unittest`: failed (exit code 1)", note)
+        self.assertIn("FAILED (failures=2)", note)  # the end of a long output is where the result is
+        self.assertIn("`sleep 9`: no result seen", note)
+        self.assertIn(" M a.py", note)
+        self.assertIn("abc123 Start", note)
+
+    def test_changes_without_a_check_are_named(self):
+        a = Activity()
+        a.add(AgentEvent(TOOL_CALL, "", {"name": "Write", "input": {"file_path": "a.py"}}))
+        self.assertIn("No test or other check was seen", Handoff("t", "l", AgentSpec("a"), None, "", "n", a).full_note)
+
     def test_saved_file_round_trips_into_a_prompt(self):
         h = Handoff("Add a login page.", "lead", AgentSpec("claude", "opus"), None, "4% left",
                     "## Goal\nlogin\n## Next immediate step\nwrite the form", Activity(), "s9")
@@ -168,6 +189,7 @@ class RunnerTests(unittest.TestCase):
         text = chain.handoffs[0].read_text()
         self.assertIn("add tests", text)
         self.assertIn(str(self.workdir / "x.py"), text)  # recorded even though the note omits it
+        self.assertIn(str(self.workdir / "x.py"), b.requests[0].prompt)  # and the next agent reads it too
 
     def test_switch_zone_builds_the_note_without_asking(self):
         a = FakeProvider("a", [[init(), write_call("/w/y.py"), quota_line(0.99), say("x")]], sleep_after={0: 30})

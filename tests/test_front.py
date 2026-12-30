@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
+import shlex
+import subprocess
+import sys
 import tempfile
 import threading
 import tomllib
 import unittest
 from pathlib import Path
 
-from agent_hopper import config, front, orchestrator
+from agent_hopper import config, front, impact, orchestrator
 from agent_hopper.pair import Pair, PairStore
 from agent_hopper.providers import claude, codex
 from tests.test_handover import FakeProvider, done, init, report
@@ -111,7 +114,8 @@ class FrontTests(unittest.TestCase):
         self.assertEqual(check.access, "full")  # it may run the checks itself
         self.assertIn("out/bench.csv", check.prompt)
         self.assertIn("veritabanı yavaş", check.prompt)  # the task defaults to the user's message
-        self.assertIn("Work report", PairStore(self.workdir).turns()[-1]["notes"][-1])
+        self.assertIn("Work report", PairStore(self.workdir).turns()[-1]["notes"][-2])
+        self.assertIn("12 ms faster", PairStore(self.workdir).turns()[-1]["notes"][-1])
 
     def test_partner_out_of_quota(self):
         a = FakeProvider("a", [])
@@ -151,6 +155,126 @@ class FrontTests(unittest.TestCase):
         self.assertTrue(ok)
         ok, text = desk.t_proposal({}, lambda t: None)
         self.assertEqual(text, "Plan B.")
+
+    def auto(self):
+        self.cfg.roles["lead"].partner_when = "auto"
+
+    def test_auto_leaves_the_partner_out_until_the_lead_asks(self):
+        self.auto()
+        ctx = self.prompt("düzelt")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("has not seen", ctx)
+        self.assertFalse(list((self.workdir / front.INBOX).glob("*.json")))
+        b = FakeProvider("b", [answer("Plan B."), answer("ok")])
+        desk = self.desk(FakeProvider("a", []), b)
+        ok, text = desk.t_proposal({}, lambda t: None)
+        self.assertFalse(ok)
+        self.assertIn("partner_start", text)
+        self.assertEqual(b.requests, [])
+        self.assertTrue(desk.t_start({"message": "a paraphrase that gives my view away"}, lambda t: None)[0])
+        self.assertEqual(desk.t_proposal({}, lambda t: None), (True, "Plan B."))
+        self.assertIn("düzelt", b.requests[0].prompt)  # the user's own words
+        self.assertNotIn("gives my view away", b.requests[0].prompt)
+        self.assertEqual(len(PairStore(self.workdir).turns()), 1)
+        self.prompt("sonraki")  # an old proposal does not answer a new message
+        self.assertFalse(desk.t_proposal({}, lambda t: None)[0])
+
+    def test_auto_obeys_the_users_prefixes(self):
+        self.auto()
+        self.prompt("pair: tasarla")
+        self.assertEqual(len(list((self.workdir / front.INBOX).glob("*.json"))), 1)
+        self.prompt("solo: bak")
+        ok, text = self.desk(FakeProvider("a", []), FakeProvider("b", [])).t_start({"message": "bak"}, lambda t: None)
+        self.assertFalse(ok)
+        self.assertIn("alone", text)
+
+    def test_auto_instructions(self):
+        self.auto()
+        pair = Pair(self.cfg, {}, self.opts)
+        for hooks in (True, False):
+            text = front.instructions(pair, pair.a, hooks=hooks)
+            self.assertIn("you decide, for each message", text)
+            self.assertNotIn("goes to your partner automatically", text)
+
+    def test_the_check_runs_in_a_new_session_and_the_discussion_hears_of_it(self):
+        b = FakeProvider("b", [answer("Plan.", "b1"), answer("## Verdict\nrevise: 1. off by one", "b2"),
+                               answer("Right.", "b1"), answer("approve", "b3")])
+        desk = self.desk(FakeProvider("a", []), b)
+        self.prompt("yap")
+        desk.t_proposal({}, lambda t: None)
+        desk.t_check({"report": "done"}, lambda t: None)
+        desk.t_discuss({"text": "No, the range is inclusive."}, lambda t: None)
+        desk.t_check({"report": "done again"}, lambda t: None)
+        self.assertEqual([r.resume for r in b.requests], [None, None, "b1", None])
+        self.assertIn("off by one", b.requests[2].prompt)
+        self.assertIn("off by one", b.requests[3].prompt)
+
+    def test_partner_check_shows_the_checks_to_both(self):
+        self.cfg.roles["lead"].checks = [shlex.join([sys.executable, "-c", "print('14 tests ran')"])]
+        b = FakeProvider("b", [answer("approve")])
+        desk = self.desk(FakeProvider("a", []), b)
+        self.prompt("solo: yap")
+        ok, text = desk.t_check({"message": "I added split()"}, lambda t: None)  # models sometimes say "message"
+        self.assertTrue(ok)
+        self.assertIn("14 tests ran", text)
+        self.assertIn("approve", text)
+        self.assertIn("14 tests ran", b.requests[0].prompt)
+        self.assertIn("I added split()", b.requests[0].prompt)
+
+    def git_project(self, code):
+        for args in (("init", "-q"), ("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
+                                     "--allow-empty", "-m", "start")):
+            subprocess.run(["git", *args], cwd=self.workdir, check=True)
+        self.cfg.roles["lead"].checks = [shlex.join([sys.executable, "-c", code])]
+
+    def stop(self, **payload):
+        return front.on_stop(self.hook_pair(), {"last_assistant_message": "bitti", **payload})
+
+    def test_stop_hook_runs_the_checks_when_files_changed(self):
+        self.git_project("import pathlib,sys; sys.exit('bad' in pathlib.Path('a.py').read_text())")
+        self.prompt("ne düşünüyorsun?")
+        self.assertEqual(self.stop(), {})  # nothing changed: the check, which would crash, did not run
+        self.prompt("a.py yaz")
+        (self.workdir / "a.py").write_text("bad")
+        out = self.stop()
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("exit code 1", out["reason"])
+        self.assertIn("try 1 of 3", out["reason"])
+        for n in (2, 3):  # up to three tries per message, then the user is told
+            out = self.stop(stop_hook_active=True)
+            self.assertIn(f"try {n} of 3", out["reason"])
+        again = self.stop(stop_hook_active=True)
+        self.assertNotIn("decision", again)
+        self.assertIn("still fail after 3 tries", again["systemMessage"])
+        self.assertEqual(self.stop()["decision"], "block")  # a new stop, not one that follows a block: try 1 again
+        (self.workdir / "a.py").write_text("good")
+        self.assertEqual(self.stop(), {})
+        self.assertIn("passed", PairStore(self.workdir).turns()[-1]["checks"])
+
+    def test_the_check_and_what_followed_are_recorded_for_stats(self):
+        self.git_project("import pathlib,sys; sys.exit('bad' in pathlib.Path('a.py').read_text())")
+        b = FakeProvider("b", [answer("## Verdict\nrevise\n1. empty input crashes\n\n## My reading\n2. of 3 pass"),
+                               answer("## Verdict\napprove", "b2")])
+        desk = self.desk(FakeProvider("a", []), b)
+        self.prompt("solo: a.py yaz")
+        (self.workdir / "a.py").write_text("ok")
+        desk.t_check({"report": "done"}, lambda t: None)
+        ledger = impact.Ledger(self.workdir)
+        self.assertEqual(impact.items(ledger.events())[0].outcome, "unknown")  # the lead is still at work
+        self.stop()
+        [item] = impact.items(ledger.events())
+        self.assertEqual((item.outcome, item.issues), ("ignored", ["empty input crashes"]))
+        (self.workdir / "a.py").write_text("ok, and empty input")
+        desk.t_check({"report": "fixed"}, lambda t: None)
+        self.stop()
+        [item] = impact.items(ledger.events())
+        self.assertEqual((item.outcome, len(item.reviews)), ("changed", 2))
+        (self.workdir / "a.py").write_text("bad")
+        self.stop()
+        self.assertEqual(impact.items(ledger.events())[0].outcome, "broke")
+        self.prompt("solo: teşekkürler")  # another message: not part of that work
+        (self.workdir / "a.py").write_text("ok")
+        self.stop()
+        self.assertEqual(impact.items(ledger.events())[0].outcome, "broke")
 
     def test_pick_front(self):
         a = FakeProvider("a", [], quotas=[report(blocked=True, provider="a")])

@@ -184,6 +184,14 @@ aktör işi yapar ──▶ kritik inceler (salt okunur) ──▶ approve: bitt
 - Kritik turlar arasında kendi oturumunu korur, böylece ilk turda bulduğu
   sorunların gerçekten düzeltilip düzeltilmediğini kontrol eder.
 - İki taraf da zincir olarak çalışır: kota ön kontrolü ve devir geçerli.
+- Kritik her sorun için yer ve yeniden üretme adımı verir. Aktör sorunları önce koda karşı kontrol
+  eder; yanlış olanı uygulamak zorunda değildir, kanıtıyla cevaplar.
+- `revise` deyip sorun yazmayan kritik onay sayılmaz: iş "doğrulanmadı" olarak raporlanır.
+- **Projenin kendi kontrolleri** (`checks.py`, `checks = [...]`): Komutlar sadece config'ten gelir,
+  shell'siz çalışır. Her çalışma turundan sonra agent-hopper kendisi çalıştırır (dosya
+  değişmediyse çalıştırmaz). Kalan kontrol, kritiğe sorulmadan aktöre bir kez geri gider; hâlâ
+  kalıyorsa kritik onaylasa bile sonuç "onaylı" olmaz. Kritik salt okunur olduğu ve testi
+  çalıştıramadığı için çıktı ona da verilir.
 - Kritik kotasızsa ya da cevabı okunamıyorsa inceleme biter, aktörün işi kalır;
   sonuçta "review incomplete" yazar. Turlar biterse kalan sorunlar raporlanır.
 - Kritik `delegate` aracını almaz. Delege edilen alt işlerde de (mid/simple)
@@ -216,8 +224,9 @@ Bir tur:
 - **JSON satırı:** Her adımın cevabı Markdown'dır, sonunda bir satır JSON gelir. `split_meta` bu
   satırı ayırır, kullanıcı sadece metni görür.
 - **Oturumlar:** Her üye bütün adımlarda kendi oturumunu sürdürür. Başkan uygulamayı tartıştığı
-  oturumda yapar (`resume`). Partner incelemeyi kendi oturumunda yapar: `ReviewedRunner.run`'a
-  bunun için `critic_resume` eklendi.
+  oturumda yapar (`resume`). Partner incelemeyi **yeni bir oturumda** yapar: planı birlikte
+  kurduğu oturumda, kendi planını savunmaya meyillidir. Plan ve rapor prompt'ta verilir;
+  `_debrief`'te iki üye de incelemenin sonucunu okur.
 - **Sonucu incelemek:** Partner kodu satır satır değil, sonucu inceler (`RESULT_REVIEW`): çıktı
   dosyaları, test ve komut çıktıları; kodu sadece riskli yerlerde okur. Bunun için başkanın
   uygulama raporunda kanıt istenir: komutlar ve çıktıları, üretilen dosyalar, riskli yerler.
@@ -230,6 +239,21 @@ Bir tur:
   `ReviewedRunner` incelemeyi atlar ve sonucu "the critic did the work itself" diye raporlar.
 - **Dil:** Ortak cevap ve uygulama raporu prompt'larına kullanıcının mesajı alıntılanır. Küçük
   modeller oturumun başındaki dili unutup İngilizce yazıyordu.
+
+Partner ne zaman katılır (`partner_when`):
+
+- `"always"` (varsayılan): her mesaj ikisine de gider.
+- `"auto"`: başkan her mesajda karar verir (`WHEN_PARTNER`): *alone*, *check* (işi yapar, partner
+  sonucu inceler) ya da *discuss* (normal tur). `Pair.run` → `_direct`.
+- **Neden ayrı bir küçük model değil:** Küçük model yalnızca mesajı görür. "Şunu düzelt"in kolay mı
+  zor mu olduğu mesajdan değil koddan anlaşılır; bunu okuyacak olan zaten başkandır. Ayrı
+  sınıflandırıcı her mesaja bir CLI açılışı ekler ve yanlış kararını sonradan düzeltemez. Başkan
+  ise kararı ve işi aynı adımda yapar (basit iş tek çalıştırma), iş zorlaşınca fikrini değiştirir.
+- **Başkanın zayıf yanı aşırı güven.** Buna karşı: ölçüt "yapabilir miyim" değil "doğruluğunu
+  gösterebilir miyim"; arada kalınca daha çok partner; okunamayan karar *check* sayılır; `checks`
+  modelden bağımsız çalışır; kullanıcı `pair:` / `solo:` ile her zaman üstün gelir.
+- **Bağımsızlık korunur:** *discuss* seçilirse başkan öneri yazmadan durur. Kendi CLI'ında
+  `partner_start` partnere kancanın kaydettiği **kullanıcı mesajını** verir, lead'in yorumunu değil.
 
 Kota:
 
@@ -292,8 +316,12 @@ Kancalar:
   - Ön yüzün oturum kimliğini (`session_id`) günceller. Bu, `/clear` sonrasını da takip eder.
   - Mesajı `.agent-hopper/pair/inbox/` klasörüne bırakır ve modele `additionalContext` notu ekler.
   - `solo:` ile başlayan mesaj partnere gitmez.
+  - `partner_when = "auto"` ise mesaj sadece kaydedilir (`asked: false`); `partner_start` gönderir.
+    `pair:` ile başlayan mesaj yine doğrudan gider.
 - **Stop** (`on_stop`): Son turun cevabını `last_assistant_message`'tan kaydeder. İki CLI da bu
-  alanı veriyor.
+  alanı veriyor. Mesaj dosya değiştirdiyse (`checks.fingerprint`, git ister) rolün `checks`'ini
+  çalıştırır; kalan varsa `decision: block` ile lead'i bir kez geri çevirir (`stop_hook_active`
+  ikinci kez engeller), sonra sadece kullanıcıya söyler.
 
 MCP sunucusu (`Desk`):
 
@@ -304,7 +332,8 @@ MCP sunucusu (`Desk`):
 - **İş tablosu:** Her adım iş tablosuna "partner" rolüyle yazılır, böylece status line'da görünür.
 - **İlerleme:** Lead beklerken partnerin son adımı MCP ilerleme bildirimi olarak gider.
 - **Erişim:** `partner_check` rolün `access`'iyle çalışır, böylece partner testleri ve kontrolleri
-  kendisi çalıştırabilir. Diğer adımlar salt okunurdur.
+  kendisi çalıştırabilir. Diğer adımlar salt okunurdur. Her inceleme yeni bir oturumdadır; kararı
+  bir sonraki `partner_discuss`'ta partnerin asıl oturumuna aktarılır.
 - **Partner kotasızsa:** Araçlar "unavailable" der.
 
 Paylaşılan durum:
@@ -342,6 +371,9 @@ en dolusuna bakılarak:
 | `switch < kalan ≤ wrap_up` | agent durdurulur, **aynı oturuma dönülüp** (salt okunur) devir notu yazdırılır, sonra yedeğe geçilir |
 | `≤ switch_remaining` ya da limit doldu | not isteyecek kota yok: not, agent'ın yaptıklarından (araç çağrıları, yazdığı dosyalar, son mesajı) **mekanik** olarak çıkarılır |
 
+- **Kayıt her zaman gider:** Notu agent yazsa da yazmasa da `Handoff.recorded()` eklenir: son
+  commit, git durumu ve diff özeti, yazılan dosyalar, son komutlar ve son testin sonucu. Not
+  agent'ın yorumudur, kayıt ölçülendir; sıradaki agent'a bu ayrım söylenir.
 - **Başlamadan kontrol:** Toparlama bölgesindeki bir agent hiç başlatılmaz, sıradakine geçilir.
   Bu kontrol her işte yapılır, bu yüzden kotası açılan asıl agent bir sonraki işi alır.
 - **Kota kaynağı:** Akıştaki `quota` olayları (Claude, ücretsiz) ya da akıtmayan
@@ -584,7 +616,10 @@ stream-json'daki haiku çağrısı sadece `--allow-spend` ile yedek.
   kendi girişiyle kullanmak. Proxy / token taşıma yok.
 - **Orkestratör nerede çalışır?** Ayrı bir süreç (CLI/daemon) mı, yoksa bir MCP
   sunucusu olarak lead agent'ın içinden mi?
-- **Ortak çalışma alanı:** Paralel agent'lar için git worktree kullanmak.
+- **Ortak çalışma alanı:** Paralel agent'lar için git worktree kullanmak. Şimdilik gerek yok: aynı
+  anda tek agent yazıyor. Otomatik ara commit de yapılmıyor, çünkü kullanıcının geçmişini değiştirir.
+- **Dış araçlar** (Beads, Entire, Codex eklentisi, `/goal`): bağımlılık yapılmaz. agent-hopper
+  kullanıcının CLI'larını olduğu gibi açtığı için, orada kurulu olanlar zaten çalışır.
 - **Maliyet ölçümü:** Hangi seviye ne kadar kota harcadı, raporlanmalı.
 
 ## Benzer projeler (araştırma, 2026-12)

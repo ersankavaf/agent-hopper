@@ -30,6 +30,10 @@ Example (see `agent-hopper configure` to generate one):
     # together and agree on what to do (see pair.py). The partner also reviews
     # the work the pair implements.
     partner = { provider = "codex", model = "gpt-6.3-astra", effort = "high" }
+    partner_when = "auto"   # the lead decides per request; "always" (default): every request
+
+    # Commands agent-hopper runs itself after the role's work (see checks.py).
+    checks = ["python3 -m unittest", "ruff check src"]
 
 Roles can have any name. A role says what it is for (`does`), may hand
 subtasks to the roles in `delegates_to`, and any role but the receptionist
@@ -67,6 +71,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .checks import split_command
+
 CONFIG_VERSION = 1
 FILE_NAME = "agent-hopper.toml"
 USER_CONFIG = Path.home() / ".config" / "agent-hopper" / "config.toml"
@@ -82,7 +88,22 @@ ROLES: dict[str, str] = {
 RECEPTIONIST = "receptionist"  # the one role that routes instead of working
 LEAD_DELEGATES = ("mid", "simple")  # who `lead` delegates to when it does not say
 ROLE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-ACCESS_LEVELS = ("read-only", "workspace-write", "full")  # least to most; same as run.ACCESS_LEVELS
+ACCESS_LEVELS = ("read-only", "workspace-write", "auto", "full")  # least to most; same as run.ACCESS_LEVELS
+ISOLATION = ("worktree",)
+
+# Actions an agent is refused unless [safety] guard = false: what cannot be
+# taken back (lost work, a forced push, a merge) and secrets, including the
+# provider CLIs' own sign-ins. Claude Code's permission-rule syntax; they are
+# given per session (--settings), never written to the user's settings.
+GUARD_RULES = (
+    "Read(**/.env)", "Read(**/.env.local)", "Read(**/.env.production)",
+    "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.gnupg/**)",
+    "Read(~/.claude/.credentials.json)", "Read(~/.codex/auth.json)",
+    "Bash(git reset --hard*)", "Bash(git * --hard*)", "Bash(git clean *)", "Bash(git checkout -- *)",
+    "Bash(git stash drop*)", "Bash(git stash clear*)", "Bash(git push --force*)", "Bash(git push -f*)",
+    "Bash(git push * --force*)", "Bash(git push * -f*)", "Bash(gh pr merge *)", "Bash(gh api *merge*)",
+)
+PARTNER_WHEN = ("always", "auto")
 DEFAULT_ACCESS = "workspace-write"
 
 
@@ -136,7 +157,12 @@ class RoleConfig:
     partner: AgentSpec | None = None  # a second agent the role thinks with (pair.py)
     partner_fallbacks: list[AgentSpec] = field(default_factory=list)  # who stands in for the partner
     does: str | None = None  # what the role is for; built-in roles have a default (ROLES)
+    partner_when: str = "always"  # "always": the partner gets every request; "auto": the role decides per request
+    checks: list[str] = field(default_factory=list)  # commands agent-hopper runs after the work (checks.py)
     delegates_to: list[str] | None = None  # roles it may hand subtasks to; None: the default
+    max_turns: int | None = None  # the most agent turns of one headless run (Claude Code)
+    sandbox: bool = False  # shell commands in Claude Code's OS-level sandbox
+    isolation: str | None = None  # "worktree": its subtasks run in a git worktree of their own (worktree.py)
 
     @property
     def about(self) -> str:
@@ -148,6 +174,16 @@ class HandoverRules:
     wrap_up_remaining: float = 0.05
     switch_remaining: float = 0.03
     windows: list[str] = field(default_factory=lambda: ["five_hour", "weekly"])
+
+
+@dataclass
+class Safety:
+    guard: bool = True  # refuse GUARD_RULES, plus `deny`
+    deny: list[str] = field(default_factory=list)  # more rules of the user's own
+    max_parallel: int = 3  # subtasks that may run at the same time, each in its own worktree
+
+    def rules(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys([*(GUARD_RULES if self.guard else ()), *self.deny]))
 
 
 @dataclass
@@ -164,6 +200,7 @@ class Config:
     version: int = CONFIG_VERSION
     path: Path | None = None
     front: str | None = None  # [team] front: the role you talk to; None: see front_role()
+    safety: Safety = field(default_factory=Safety)
 
     def work_roles(self) -> list[str]:
         """Every role that does work (all but the receptionist), in file order."""
@@ -253,7 +290,7 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
                 "see CHANGELOG.md for what changed, or write a new one with: agent-hopper configure")
         raise ConfigError(f"version: this agent-hopper reads config version {CONFIG_VERSION}, "
                           f"the file has {version!r}; {hint}")
-    unknown = set(data) - {"version", "providers", "roles", "handover", "team"}
+    unknown = set(data) - {"version", "providers", "roles", "handover", "team", "safety"}
     if unknown:
         raise ConfigError(f"unknown top-level key(s): {', '.join(sorted(unknown))}")
 
@@ -275,7 +312,8 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
         if not isinstance(raw, dict):
             raise ConfigError(f"{where}: expected a table")
         allowed = {"provider", "model", "effort", "fallbacks", "critic", "critic_rounds", "access", "partner",
-                   "partner_fallbacks", "does", "delegates_to"}
+                   "partner_fallbacks", "partner_when", "checks", "does", "delegates_to", "max_turns", "sandbox",
+                   "isolation"}
         extra = set(raw) - allowed
         if extra:
             raise ConfigError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
@@ -306,6 +344,21 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
         if partner_fb_raw and not partner:
             raise ConfigError(f"{where}.partner_fallbacks: there is no partner to stand in for")
         partner_fallbacks = [_agent(fb, f"{where}.partner_fallbacks[{i}]") for i, fb in enumerate(partner_fb_raw)]
+        when = raw.get("partner_when", "always")
+        if when not in PARTNER_WHEN:
+            raise ConfigError(f"{where}.partner_when: expected one of {', '.join(PARTNER_WHEN)}, got {when!r}")
+        if "partner_when" in raw and not partner:
+            raise ConfigError(f"{where}.partner_when: this role has no partner")
+        checks = raw.get("checks", [])
+        if not (isinstance(checks, list) and all(isinstance(c, str) for c in checks)):
+            raise ConfigError(f"{where}.checks: expected a list of commands")
+        if checks and routes:
+            raise ConfigError(f"{where}.checks: the receptionist does no work to check")
+        for i, command in enumerate(checks):
+            try:
+                split_command(command)
+            except ValueError as exc:
+                raise ConfigError(f"{where}.checks[{i}]: {exc}") from None
         does = raw.get("does")
         if does is not None and (not isinstance(does, str) or not does.strip()):
             raise ConfigError(f"{where}.does: expected a short sentence")
@@ -315,9 +368,23 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
                 raise ConfigError(f"{where}.delegates_to: expected a list of role names")
             if routes:
                 raise ConfigError(f"{where}.delegates_to: the receptionist routes every request already")
+        max_turns = raw.get("max_turns")
+        if max_turns is not None and (not isinstance(max_turns, int) or isinstance(max_turns, bool)
+                                      or not 1 <= max_turns <= 1000):
+            raise ConfigError(f"{where}.max_turns: expected a whole number from 1 to 1000")
+        sandbox = raw.get("sandbox", False)
+        if not isinstance(sandbox, bool):
+            raise ConfigError(f"{where}.sandbox: expected true or false")
+        isolation = raw.get("isolation")
+        if isolation is not None:
+            if isolation not in ISOLATION:
+                raise ConfigError(f"{where}.isolation: expected one of {', '.join(ISOLATION)}, got {isolation!r}")
+            if routes:
+                raise ConfigError(f"{where}.isolation: the receptionist does no work")
         roles[name] = RoleConfig(name, primary, fallbacks, critic, rounds, access, partner, partner_fallbacks,
-                                 does.strip() if does else None, list(delegates_to) if delegates_to is not None
-                                 else None)
+                                 does.strip() if does else None, partner_when=when, checks=list(checks),
+                                 delegates_to=list(delegates_to) if delegates_to is not None else None,
+                                 max_turns=max_turns, sandbox=sandbox, isolation=isolation)
     # Built-in roles first in their usual order, then the others as written.
     roles = {**{n: roles[n] for n in ROLES if n in roles}, **{n: r for n, r in roles.items() if n not in ROLES}}
 
@@ -330,6 +397,26 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
     front = raw_t.get("front")
     if front is not None and not isinstance(front, str):
         raise ConfigError("team.front: expected a role name")
+
+    raw_s = data.get("safety") or {}
+    if not isinstance(raw_s, dict):
+        raise ConfigError("safety: expected a table")
+    extra = set(raw_s) - {"guard", "deny", "max_parallel"}
+    if extra:
+        raise ConfigError(f"safety: unknown key(s) {', '.join(sorted(extra))}")
+    guard = raw_s.get("guard", True)
+    if not isinstance(guard, bool):
+        raise ConfigError("safety.guard: expected true or false")
+    deny = raw_s.get("deny", [])
+    if not (isinstance(deny, list) and all(isinstance(r, str) and r.strip() for r in deny)):
+        raise ConfigError('safety.deny: expected a list of rules such as "Bash(terraform apply*)"')
+    for rule in deny:
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]*(\(.+\))?$", rule.strip()):
+            raise ConfigError(f"safety.deny: {rule!r} is not a rule: write Tool(pattern), e.g. \"Bash(make deploy*)\"")
+    max_parallel = raw_s.get("max_parallel", 3)
+    if not isinstance(max_parallel, int) or isinstance(max_parallel, bool) or not 1 <= max_parallel <= 16:
+        raise ConfigError("safety.max_parallel: expected a whole number from 1 to 16")
+    safety = Safety(guard, [r.strip() for r in deny], max_parallel)
 
     raw_h = data.get("handover") or {}
     if not isinstance(raw_h, dict):
@@ -348,7 +435,8 @@ def parse(data: dict[str, Any], path: Path | None = None) -> Config:
                                         "handover.switch_remaining"),
         windows=windows,
     )
-    return Config(providers=providers, roles=roles, handover=handover, version=version, path=path, front=front)
+    return Config(providers=providers, roles=roles, handover=handover, version=version, path=path, front=front,
+                  safety=safety)
 
 
 def find_config(explicit: str | os.PathLike[str] | None = None, cwd: Path | None = None) -> Path | None:
@@ -486,9 +574,23 @@ def validate(config: Config, providers: dict[str, Any] | None = None) -> list[Is
             warn(f"{where}.critic", "same provider as the actor; a different provider catches different mistakes")
 
     for role in config.roles.values():
+        where = f"roles.{role.name}"
         if role.access == "full":
-            warn(f"roles.{role.name}.access", "full access: this role's agents may run any command, "
-                                               "outside the sandbox on some providers")
+            warn(f"{where}.access", "full access: this role's agents may run any command, "
+                                    "outside the sandbox on some providers" +
+                 ("" if config.safety.guard else ", and [safety] guard is off"))
+        agents = [role.primary, *role.fallbacks, *([role.partner] if role.partner else []), *role.partner_fallbacks]
+        if role.sandbox and not any(a.provider == "claude" for a in agents):
+            warn(f"{where}.sandbox", "only Claude Code has this sandbox; Codex sandboxes every run below full "
+                                     "access on its own")
+        if role.access == "auto" and not any(a.provider == "claude" for a in agents):
+            warn(f"{where}.access", "auto works like workspace-write here: only Claude Code has an auto mode")
+        if role.isolation and role.partner:
+            err(f"{where}.isolation", "a pair keeps its state in the project, so it cannot work in a worktree yet")
+        if role.isolation and not any(role.name in config.delegates(r) for r in config.roles):
+            warn(f"{where}.isolation", "nobody delegates to this role, and only subtasks run in a worktree")
+        if any(a.effort == "max" for a in agents):
+            warn(where, "effort max tends to overthink everyday work; xhigh or high is usually better")
     h = config.handover
     if h.switch_remaining > h.wrap_up_remaining:
         err("handover", "switch_remaining must not be above wrap_up_remaining "
@@ -538,11 +640,24 @@ def render(config: Config) -> str:
     if config.front is not None:
         out += ["# The role you talk to when you run agent-hopper.", "[team]", f"front = {_q(config.front)}", ""]
 
+    s = config.safety
+    if s != Safety():
+        out += ["# What agents are refused (see the README: Safety).", "[safety]"]
+        if not s.guard:
+            out.append("guard = false")
+        if s.deny:
+            out.append("deny = [" + ", ".join(_q(r) for r in s.deny) + "]")
+        if s.max_parallel != Safety().max_parallel:
+            out.append(f"max_parallel = {s.max_parallel}")
+        out.append("")
+
     for role in config.roles.values():
         about = role.about
         if role.partner:
-            about = (about + "; " if about else "") + ("a pair of two models: both think every request "
-                                                       "through, the first does the work, its partner checks it")
+            about = (about + "; " if about else "") + (
+                "a pair of two models: the first decides which requests its partner joins"
+                if role.partner_when == "auto" else
+                "a pair of two models: both think every request through, the first does the work, its partner checks it")
         if about:
             out.append(f"# {role.name}: {about}")
         out.append(f"[roles.{role.name}]")
@@ -559,16 +674,65 @@ def render(config: Config) -> str:
             out.append(f"partner = {role.partner.to_toml_inline()}")
         if role.partner_fallbacks:
             out.append("partner_fallbacks = [" + ", ".join(fb.to_toml_inline() for fb in role.partner_fallbacks) + "]")
+        if role.partner and role.partner_when != "always":
+            out.append(f"partner_when = {_q(role.partner_when)}")
         if role.critic:
             out.append(f"critic = {role.critic.to_toml_inline()}")
         if role.critic or role.partner:
             out.append(f"critic_rounds = {role.critic_rounds}")
         if role.access:
             out.append(f"access = {_q(role.access)}")
+        if role.checks:
+            out.append("checks = [" + ", ".join(_q(c) for c in role.checks) + "]")
         if role.delegates_to is not None:
             out.append("delegates_to = [" + ", ".join(_q(r) for r in role.delegates_to) + "]")
+        if role.max_turns is not None:
+            out.append(f"max_turns = {role.max_turns}")
+        if role.sandbox:
+            out.append("sandbox = true")
+        if role.isolation:
+            out.append(f"isolation = {_q(role.isolation)}")
         out.append("")
     return "\n".join(out).rstrip() + "\n"
+
+
+def set_checks(path: Path, role: str, commands: list[str]) -> None:
+    """Write `checks = [...]` into [roles.<role>] of the file at `path`,
+    keeping its other lines and comments as they are. The old file is kept as
+    <name>.bak. ConfigError when it cannot be done safely."""
+    for i, command in enumerate(commands):
+        try:
+            split_command(command)
+        except ValueError as exc:
+            raise ConfigError(f"checks[{i}]: {exc}") from None
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    header = re.compile(rf"^\s*\[\s*roles\.{re.escape(role)}\s*\]\s*(#.*)?$")
+    start = next((i for i, line in enumerate(lines) if header.match(line)), None)
+    if start is None:
+        raise ConfigError(f"{path}: no [roles.{role}] table to add checks to")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    new = "checks = [" + ", ".join(_q(c) for c in commands) + "]"
+    at = next((i for i in range(start + 1, end) if re.match(r"^\s*checks\s*=", lines[i])), None)
+    if at is not None:
+        if not lines[at].split("#")[0].rstrip().endswith("]"):
+            raise ConfigError(f"{path}: the checks of [roles.{role}] span several lines; change them by hand")
+        lines[at] = new
+    else:
+        last = end
+        while last > start + 1 and not lines[last - 1].strip():
+            last -= 1  # before the blank lines that end the table
+        lines.insert(last, new)
+    out = "\n".join(lines) + ("\n" if text.endswith("\n") or not text else "")
+    try:
+        parsed = parse(tomllib.loads(out), path)
+    except (tomllib.TOMLDecodeError, ConfigError) as exc:
+        raise ConfigError(f"{path}: adding the checks would break the file ({exc}); change it by hand") from None
+    if parsed.roles[role].checks != commands:
+        raise ConfigError(f"{path}: could not add the checks safely; change the file by hand")
+    path.with_name(path.name + ".bak").write_text(text, encoding="utf-8")
+    path.write_text(out, encoding="utf-8")
 
 
 def _toml_value(value: Any) -> str:

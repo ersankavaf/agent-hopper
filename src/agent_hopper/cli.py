@@ -124,6 +124,152 @@ def _load_config(args: argparse.Namespace) -> config_mod.Config | None:
         raise SystemExit(2) from None
 
 
+def cmd_stats(args: argparse.Namespace) -> int:
+    """Read what was recorded; runs no agent."""
+    from . import impact
+
+    events = impact.Ledger(Path(args.cwd or ".")).events()
+    if getattr(args, "lessons", False):
+        print(impact.lessons(events))
+        return 0
+    if args.json:
+        work = [{"id": i.id, "at": i.at, "task": i.task, "doer": i.doer, "reviewer": i.reviewer, "outcome": i.outcome,
+                 "issues": i.issues} for i in impact.items(events)]
+        print(json.dumps({"reviewers": impact.summarize(events), "work": work}, indent=2, ensure_ascii=False))
+    else:
+        print(impact.render(events, detail=args.list))
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from . import doctor
+
+    cfg = _checked_config(args)
+    findings = doctor.examine(cfg, Path(args.cwd or ".").resolve())
+    print(doctor.render(findings))
+    return 1 if any(f.level == doctor.WARN for f in findings) else 0
+
+
+def cmd_review_guide(args: argparse.Namespace) -> int:
+    """Draft REVIEW.md from the project's own files; runs no model."""
+    from . import standards
+
+    workdir = Path(args.cwd or ".").resolve()
+    try:
+        cfg = _load_config(args)
+    except config_mod.ConfigError:
+        cfg = None
+    text = standards.draft(workdir, cfg)
+    if not args.write:
+        print(text, end="")
+        return 0
+    existing = standards.find(workdir)
+    if existing and not args.force:
+        display.error(f"{existing.relative_to(workdir)} exists already (--force replaces it)")
+        return 2
+    path = standards.write(workdir, text)
+    display.success(f"wrote {path.name}: reviewers read it from now on. Edit it to fit the project, and commit it.")
+    return 0
+
+
+def _has_reviewers(cfg: config_mod.Config) -> bool:
+    return any(rc.partner or rc.critic for rc in cfg.roles.values())
+
+
+def _main_role(cfg: config_mod.Config) -> str | None:
+    """The role whose work matters most: the one you talk to, or the receptionist's default."""
+    front = cfg.front_role()
+    return cfg.default_role() if front == config_mod.RECEPTIONIST else front
+
+
+def offer_checks(cfg: config_mod.Config, workdir: Path, ask=None, say=print) -> config_mod.Config:
+    """Once per project: when the main role changes files but has no checks,
+    ask for them (with what the project suggests) and write them into the
+    setup file. Returns the config to go on with."""
+    from . import doctor, standards, wizard
+    role = _main_role(cfg)
+    rc = cfg.roles.get(role) if role else None
+    if (rc is None or rc.checks or rc.access == "read-only" or cfg.path is None or not Path(cfg.path).is_file()
+            or standards.declined(workdir, "checks")):
+        return cfg
+    if ask is None:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return cfg
+
+        def ask(prompt: str, default: str) -> str:
+            try:
+                return input(f"{prompt} [{default}]: ").strip() or default
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return "none"
+    say(f"agent-hopper runs no checks after the {role}'s work, so whether it works rests on what the agents say.")
+    commands = wizard.ask_checks(ask, say, doctor.suggested_checks(workdir))
+    if not commands:
+        standards.remember_no(workdir, "checks")
+        say("Fine; agent-hopper will not ask again here. Add some any time: agent-hopper checks add \"<command>\"")
+        return cfg
+    try:
+        config_mod.set_checks(Path(cfg.path), role, commands)
+        new = config_mod.load(cfg.path)
+    except config_mod.ConfigError as exc:
+        display.warning(str(exc))
+        return cfg
+    say(f"Added to [roles.{role}] in {cfg.path} (the old file is kept as .bak).")
+    return new or cfg
+
+
+def cmd_checks(args: argparse.Namespace) -> int:
+    """List or change a role's checks in the setup file, keeping its comments."""
+    try:
+        cfg = _load_config(args)
+    except config_mod.ConfigError as exc:
+        display.error(str(exc))
+        return 2
+    if cfg is None or cfg.path is None:
+        display.error("no setup file here (agent-hopper configure makes one)")
+        return 2
+    role = args.role or _main_role(cfg)
+    if role not in cfg.roles or role == config_mod.RECEPTIONIST:
+        display.error(f"no role to give checks to: {role!r} (roles: {', '.join(cfg.work_roles())})")
+        return 2
+    current = cfg.roles[role].checks
+    if args.action == "list":
+        for name, rc in cfg.roles.items():
+            if name != config_mod.RECEPTIONIST:
+                print(f"{name}: " + ("; ".join(rc.checks) if rc.checks else "(none)"))
+        return 0
+    if args.action == "add":
+        if not args.commands:
+            display.error('say which command: agent-hopper checks add "python3 -m pytest -q"')
+            return 2
+        commands = [*current, *(c for c in args.commands if c not in current)]
+    else:  # clear
+        commands = []
+    try:
+        config_mod.set_checks(Path(cfg.path), role, commands)
+    except config_mod.ConfigError as exc:
+        display.error(str(exc))
+        return 2
+    display.success(f"[roles.{role}] checks: " + ("; ".join(commands) if commands else "none"))
+    return 0
+
+
+def offer_review_standard(cfg: config_mod.Config, workdir: Path) -> None:
+    """Once per project, in a terminal: offer a REVIEW.md when there is none."""
+    from . import standards
+    if not (_has_reviewers(cfg) and sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+
+    def ask(prompt: str, default: str) -> str:
+        try:
+            return input(prompt + " ").strip() or default
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return "n"
+
+    standards.offer(workdir, cfg, ask, print)
+
+
 def cmd_quota(args: argparse.Namespace) -> int:
     available = registry.available()
     cfg = _load_config(args)
@@ -230,7 +376,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         if args.defaults:
             cfg = wizard.default_config(providers, lead=args.lead)
         else:
-            cfg = wizard.guided(providers, ask, print, current, quota)
+            from . import doctor
+            cfg = wizard.guided(providers, ask, print, current, quota,
+                                suggest_checks=doctor.suggested_checks(target.resolve().parent))
         cfg.path = target
         issues = config_mod.validate(cfg, providers)
         if not args.defaults:
@@ -258,6 +406,8 @@ def cmd_init(args: argparse.Namespace) -> int:
     display.success(f"wrote {target}")
     if args.defaults:
         _print_issues(issues)
+    if not args.defaults and not args.user:
+        offer_review_standard(cfg, target.resolve().parent)
     if "lead" in cfg.roles and cfg.roles["lead"].partner and "receptionist" not in cfg.roles:
         print("Start it in that folder with: agent-hopper   (agent-hopper -c continues the last session)")
     return 1 if any(i.level == "error" for i in issues) else 0
@@ -286,7 +436,8 @@ def _summary(cfg: config_mod.Config) -> None:
             say(gray("   ↳ fallback  ") + display.agent_text(fb, out) + (gray("  (for the lead)") if role.partner else ""))
         if role.partner:
             say(gray("   ⇄ partner   ") + display.agent_text(role.partner, out)
-                + gray("  (thinks every request through with it, checks the result of its work)"))
+                + gray("  (joins when the role decides it is worth it)" if role.partner_when == "auto" else
+                       "  (thinks every request through with it, checks the result of its work)"))
             for fb in role.partner_fallbacks:
                 say(gray("   ↳ fallback  ") + display.agent_text(fb, out) + gray("  (for the partner)"))
         elif role.critic:
@@ -509,7 +660,7 @@ def _run_pair(cfg, task, providers, opts, args, on_notice, on_event, role: str =
     pair = pair_mod.Pair(cfg, providers, opts, on_notice=on_notice, on_event=on_member_event,
                          on_impl_event=on_event, on_answer=on_answer, role=role)
     try:
-        result = pair.turn(task)
+        result = pair.run(task)
     except KeyboardInterrupt:
         print(file=sys.stderr)
         display.notice("cancelled")
@@ -559,7 +710,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "conversation, every role's agent session and jobs that were cut off)")
     parser.add_argument("--no-status", action="store_true",
                         help="plain `agent-hopper`: no live status line in the receptionist's CLI")
-    sub = parser.add_subparsers(dest="command", metavar="{configure,chat,run,config,quota,providers}")
+    sub = parser.add_subparsers(dest="command",
+                                metavar="{configure,chat,run,config,checks,quota,stats,doctor,review-guide,"
+                                        "providers}")
 
     ch = sub.add_parser("chat", help="agent-hopper's own chat with the receptionist (plain `agent-hopper` "
                                      "opens the receptionist's own CLI instead)")
@@ -651,6 +804,30 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("-n", "--interval", type=float, default=60.0, metavar="SECONDS",
                    help="how often to read the quota again while open (default: 60, minimum 10)")
     q.set_defaults(func=cmd_quota)
+
+    st = sub.add_parser("stats", help="show what your partner or critic changed about the work in this project")
+    st.add_argument("--list", action="store_true", help="also show each piece of work and what was asked for")
+    st.add_argument("--json", action="store_true", help="machine-readable output")
+    st.add_argument("--lessons", action="store_true",
+                    help="what reviewers keep finding, to turn into tests, lint rules or REVIEW.md lines")
+    st.add_argument("--cwd", metavar="DIR", help="the project (default: this folder)")
+    st.set_defaults(func=cmd_stats)
+
+    ck = sub.add_parser("checks", help="list or change the commands agent-hopper runs after a role's work")
+    ck.add_argument("action", choices=["list", "add", "clear"], nargs="?", default="list")
+    ck.add_argument("commands", nargs="*", help="with add: the commands, each in quotes")
+    ck.add_argument("--role", help="which role (default: the one you talk to)")
+    ck.set_defaults(func=cmd_checks)
+
+    dr = sub.add_parser("doctor", help="check how this project is set up for agents (reads files, runs no model)")
+    dr.add_argument("--cwd", metavar="DIR", help="the project (default: this folder)")
+    dr.set_defaults(func=cmd_doctor)
+
+    rg = sub.add_parser("review-guide", help="draft a review standard (REVIEW.md) for this project from its files")
+    rg.add_argument("--write", action="store_true", help="write it to REVIEW.md instead of printing it")
+    rg.add_argument("--force", action="store_true", help="with --write: replace an existing review standard")
+    rg.add_argument("--cwd", metavar="DIR", help="the project (default: this folder)")
+    rg.set_defaults(func=cmd_review_guide)
     return parser
 
 
@@ -669,6 +846,9 @@ def cmd_reception(args: argparse.Namespace) -> int:
 
     cfg = _checked_config(args)
     workdir = Path(getattr(args, "cwd", None) or ".").resolve()
+    if not getattr(args, "quiet", False):
+        cfg = offer_checks(cfg, workdir)
+        offer_review_standard(cfg, workdir)
     front = cfg.front_role()
     if front != config_mod.RECEPTIONIST:
         if front and cfg.roles[front].partner:  # a pair: the chair's own CLI, the partner in the background
@@ -705,7 +885,7 @@ def cmd_reception(args: argparse.Namespace) -> int:
                             mcp_tool=reception.STATUS_TOOL)
     command = provider.interactive_command(instructions=instructions, mcp_servers=[server],
                                            model=rec.primary.model, effort=rec.primary.effort, status=status,
-                                           resume=resume, session_id=session_id)
+                                           resume=resume, session_id=session_id, **_guard(provider, cfg, rec))
     if command is None or not provider.is_installed():
         why = "is not installed" if not provider.is_installed() else "cannot take instructions and tools"
         display.notice(f"{provider.display_name} {why}; using agent-hopper's own chat")
@@ -724,6 +904,14 @@ def cmd_reception(args: argparse.Namespace) -> int:
     os.chdir(workdir)
     os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})  # the CLI takes over the terminal
     return 0  # not reached
+
+
+def _guard(provider, cfg: config_mod.Config, rc: config_mod.RoleConfig) -> dict:
+    """What the CLI must refuse ([safety]) and whether its shell commands are
+    sandboxed, for CLIs that take them (Provider.supports_guard)."""
+    if not getattr(provider, "supports_guard", False):
+        return {}
+    return {"deny": cfg.safety.rules(), "sandbox": rc.sandbox}
 
 
 def _delegate_servers(cfg: config_mod.Config, role: str, provider, workdir: Path, access: str | None) -> list:
@@ -774,7 +962,7 @@ def cmd_role_front(args: argparse.Namespace, cfg: config_mod.Config, role: str) 
         if kind == "command" else None
     command = provider.interactive_command(instructions=text, mcp_servers=servers, model=rc.primary.model,
                                            effort=rc.primary.effort, status=status, resume=resume,
-                                           session_id=session_id, access=access)
+                                           session_id=session_id, access=access, **_guard(provider, cfg, rc))
     if command is None:
         display.notice(f"{provider.display_name} cannot take instructions and tools; using agent-hopper's own chat")
         return cmd_chat(args)
@@ -851,14 +1039,16 @@ def cmd_pair_front(args: argparse.Namespace, cfg: config_mod.Config, role: str =
         instructions=front_mod.instructions(pair, member, hooks=True, catch_up=catch_up),
         mcp_servers=[server, *_delegate_servers(cfg, role, provider, workdir, getattr(args, "access", None))],
         model=spec.model, effort=spec.effort, status=status, resume=resume,
-        session_id=session_id, access=access, hooks=hooks)
+        session_id=session_id, access=access, hooks=hooks, **_guard(provider, cfg, cfg.roles[role]))
     if command is None:
         display.notice(f"{provider.display_name} cannot take instructions and tools; using agent-hopper's own chat")
         return cmd_chat(args)
     if not getattr(args, "quiet", False):
         display.team_banner(cfg, sys.stderr, subtitle=f"{role} in {provider.display_name}, "
                                                       f"{partner.chain.primary.describe()} as partner",
-                            footer=f"every message also goes to the partner · \"solo: ...\" keeps it with the {role}"
+                            footer=(f"the {role} decides when the partner joins · \"pair: ...\" sends it to both"
+                                    if cfg.roles[role].partner_when == "auto" else
+                                    f"every message also goes to the partner · \"solo: ...\" keeps it with the {role}")
                                    + ("   ·   continued" if continuing else "   ·   continue later: agent-hopper -c"))
     os.chdir(workdir)
     os.execvpe(command.argv[0], command.argv, {**os.environ, **command.env})

@@ -105,6 +105,11 @@ class ParseTests(unittest.TestCase):
             "missing provider": '[roles.lead]\nmodel = "big"',
             "typo key": '[roles.lead]\nprovider = "alpha"\nmodle = "big"',
             "receptionist critic": '[roles.receptionist]\nprovider = "alpha"\ncritic = { provider = "beta" }',
+            "partner_when without a partner": '[roles.lead]\nprovider = "alpha"\npartner_when = "auto"',
+            "bad partner_when": '[roles.lead]\nprovider = "alpha"\npartner = { provider = "beta" }\n'
+                                'partner_when = "maybe"',
+            "checks is not a list": '[roles.lead]\nprovider = "alpha"\nchecks = "pytest"',
+            "a check that needs a shell": '[roles.lead]\nprovider = "alpha"\nchecks = ["a && b"]',
             "bad rounds": '[roles.lead]\nprovider = "alpha"\ncritic_rounds = 0',
             "future version": "version = 2",
             "partner fallback without a partner": '[roles.lead]\nprovider = "alpha"\n'
@@ -114,6 +119,13 @@ class ParseTests(unittest.TestCase):
         for label, text in cases.items():
             with self.subTest(label), self.assertRaises(ConfigError):
                 load_text(text)
+
+    def test_partner_when_and_checks_round_trip(self):
+        text = ('[providers.alpha]\n[providers.beta]\n[roles.lead]\nprovider = "alpha"\npartner = { provider = "beta" }\n'
+                'partner_when = "auto"\nchecks = ["A=1 pytest -k \\"x y\\"", "ruff check"]')
+        cfg = config.parse(tomllib.loads(text))
+        self.assertEqual(cfg.roles["lead"].checks, ['A=1 pytest -k "x y"', "ruff check"])
+        self.assertEqual(config.parse(tomllib.loads(config.render(cfg))).roles, cfg.roles)
 
     def test_partner_fallbacks_round_trip_and_warn_on_a_shared_quota(self):
         text = ('[providers.alpha]\n[providers.beta]\n[roles.lead]\nprovider = "alpha"\n'
@@ -212,11 +224,11 @@ class GuidedSetupTests(unittest.TestCase):
     def run_guided(self, answers, current=None):
         feed = iter(answers)
         said = []
-        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append, current)
+        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed, "") or default, said.append, current)
         return cfg, said
 
     def test_enter_everywhere_gives_a_pair_of_the_two_subscriptions(self):
-        cfg, _ = self.run_guided([""] * 11)
+        cfg, _ = self.run_guided([""] * 12)
         lead = cfg.roles["lead"]
         self.assertEqual(list(cfg.roles), ["lead"])
         self.assertEqual(lead.primary, AgentSpec("alpha", "big", "high"))
@@ -232,6 +244,7 @@ class GuidedSetupTests(unittest.TestCase):
             "2", "my-model", "",  # lead: beta, its own model name, effort default
             "alpha", "9", "1", "low",  # partner: alpha, 9 is out of range so asked again, big, low
             "", "",              # no fallbacks
+            "2",                 # the partner joins when the lead decides
             "3",                 # full access
             "x", "5",            # rounds: asked again
         ])
@@ -239,7 +252,20 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertEqual(lead.primary, AgentSpec("beta", "my-model", "high"))
         self.assertEqual(lead.partner, AgentSpec("alpha", "big", "low"))
         self.assertEqual((lead.access, lead.critic_rounds), ("full", 5))
+        self.assertEqual(lead.partner_when, "auto")
         self.assertIn("  pick a number from 1 to 2", said)
+
+    def test_checks_are_asked_with_what_the_project_suggests(self):
+        feed = iter([""] * 13)
+        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, lambda text: None,
+                            suggest_checks=["python3 -m pytest -q", "ruff check ."])
+        self.assertEqual(cfg.roles["lead"].checks, ["python3 -m pytest -q", "ruff check ."])
+        feed = iter([""] * 12 + ["make test; a | b", "none"])
+        said = []
+        cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append,
+                            suggest_checks=["pytest"])
+        self.assertEqual(cfg.roles["lead"].checks, [])
+        self.assertTrue(any("without a shell" in line for line in said))
 
     def test_an_existing_file_gives_the_defaults(self):
         current = config.parse(tomllib.loads(config.render(config.Config(
@@ -247,7 +273,7 @@ class GuidedSetupTests(unittest.TestCase):
             roles={"lead": config.RoleConfig("lead", AgentSpec("beta", "small", "low"), critic_rounds=3,
                                              access="full", partner=AgentSpec("alpha", "small", "medium"))},
             handover=config.HandoverRules(wrap_up_remaining=0.2, switch_remaining=0.1)))))
-        cfg, _ = self.run_guided([""] * 11, current)
+        cfg, _ = self.run_guided([""] * 12, current)
         lead = cfg.roles["lead"]
         self.assertEqual(lead.primary, AgentSpec("beta", "small", "low"))
         self.assertEqual(lead.partner, AgentSpec("alpha", "small", "medium"))
@@ -259,7 +285,7 @@ class GuidedSetupTests(unittest.TestCase):
             "", "", "",               # partner beta big high
             "choose", "", "", "", "n",  # lead fallback: beta comes first (alpha is the lead), big, high, no more
             "none",                   # partner: no fallback
-            "", "",                   # access, rounds
+            "", "", "",               # when the partner joins, access, rounds
         ])
         lead = cfg.roles["lead"]
         self.assertEqual(lead.fallbacks, [AgentSpec("beta", "big", "high")])
@@ -272,7 +298,7 @@ class GuidedSetupTests(unittest.TestCase):
             roles={"lead": config.RoleConfig("lead", AgentSpec("alpha", "big", "high"),
                                              [AgentSpec("beta", "small", "low")], partner=AgentSpec("beta", "big"),
                                              partner_fallbacks=[AgentSpec("alpha", "small", "low")])})
-        cfg, said = self.run_guided([""] * 11, current)
+        cfg, said = self.run_guided([""] * 12, current)
         self.assertEqual(cfg.roles["lead"].fallbacks, [AgentSpec("beta", "small", "low")])
         self.assertEqual(cfg.roles["lead"].partner_fallbacks, [AgentSpec("alpha", "small", "low")])
         self.assertTrue(any(line.startswith("  *1. keep  - as now: ") for line in said))
@@ -280,7 +306,7 @@ class GuidedSetupTests(unittest.TestCase):
     def test_quota_is_shown_and_an_unusable_subscription_is_not_the_default(self):
         quota = {"alpha": QuotaReport("alpha", blocked=True, note="no plan"),
                  "beta": QuotaReport("beta", windows=[QuotaWindow("five_hour", "5h", 0.25)])}
-        feed = iter([""] * 11)
+        feed = iter([""] * 13)
         said = []
         cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append, None, quota)
         self.assertEqual(cfg.roles["lead"].primary.provider, "beta")  # alpha has no plan
@@ -294,12 +320,12 @@ class GuidedSetupTests(unittest.TestCase):
             target.write_text(GOOD, encoding="utf-8")
             args = cli.build_parser().parse_args(["configure", "--path", str(target)])
             with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
-                    mock.patch("builtins.input", side_effect=[""] * 11 + ["n"]), \
+                    mock.patch("builtins.input", side_effect=[""] * 13 + ["n"]), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(args.func(args), 1)
             self.assertEqual(target.read_text(encoding="utf-8"), GOOD)
             with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
-                    mock.patch("builtins.input", side_effect=[""] * 12), \
+                    mock.patch("builtins.input", side_effect=[""] * 14), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(args.func(args), 0)
             self.assertEqual((Path(d) / "agent-hopper.toml.bak").read_text(encoding="utf-8"), GOOD)

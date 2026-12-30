@@ -56,6 +56,7 @@ from .base import ModelInfo, Provider, Recommendation
 
 EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")  # from `agy --help`
 _MODE = {"read-only": ["--mode", "accept-edits"], "workspace-write": ["--mode", "accept-edits"],
+         "auto": ["--mode", "accept-edits"],
          "full": ["--dangerously-skip-permissions"]}
 _DENY = {"read-only": ["write_file(/)"]}  # per-run rules, passed with --settings and never saved
 

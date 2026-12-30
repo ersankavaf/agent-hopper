@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .config import AgentSpec, Config, HandoverRules, RoleConfig
+from .config import AgentSpec, Config, HandoverRules, RoleConfig, Safety
 from .providers.base import Provider
 from .quota import QuotaReport
 from .run import ERROR, MESSAGE, QUOTA, SESSION, TOOL_CALL, TOOL_RESULT, AgentEvent, RunRequest, RunResult
@@ -77,6 +77,9 @@ def decide(report: QuotaReport | None, rules: HandoverRules) -> Decision:
 WRAP_UP_PROMPT = """STOP WORKING NOW. Your usage quota is almost used up and another agent will \
 continue this task. Do not change any more files and do not run any more commands.
 
+agent-hopper adds the git state, the files you wrote and your last commands itself, so write what only \
+you know. Say plainly what you did not check. Quote what the user ruled out word for word.
+
 Write a handover note for the agent who takes over. Reply with Markdown only, using exactly \
 these sections:
 
@@ -84,6 +87,10 @@ these sections:
 ## Done so far
 ## Current state
 (files created or changed, what works, what is broken or half-done)
+## Checks
+(the last tests or commands that show it works, and their result; "not run" if so)
+## Tried, and why it did not work
+## What the user decided or ruled out
 ## Remaining steps
 ## Open questions and risks
 ## Next immediate step
@@ -92,8 +99,10 @@ these sections:
 TAKEOVER_PROMPT = """You are taking over a task from another AI agent ({from_agent}) that had to stop \
 because its usage quota ran out. Its work so far is already in the working directory.
 
-First check the current state of the files yourself; the note below may be incomplete. \
-Then continue the task until it is done.
+First check the current state of the files yourself. The note is the previous agent's own account and may be \
+incomplete or wrong; the part "Recorded by agent-hopper" is not an account but what was measured. Do not repeat \
+what it already tried without a reason, and keep to what the user decided or ruled out. Then continue the task \
+until it is done.
 
 # Original task
 
@@ -105,6 +114,30 @@ Then continue the task until it is done.
 """
 
 
+# Commands whose result says whether the work holds up.
+_CHECK = re.compile(r"\b(pytest|unittest|tox|nox|ruff|mypy|pyright|eslint|tsc|vitest|jest|ctest|"
+                    r"(npm|pnpm|yarn|bun|deno|cargo|go|make|swift|dotnet|mvn|gradlew?)\s+(run\s+)?"
+                    r"(test|check|lint|build|vet|clippy))\b")
+
+
+@dataclass
+class Command:
+    """A shell command an agent ran, with how it ended."""
+
+    text: str
+    id: str | None = None
+    ok: bool | None = None  # None: no result seen (still running when it was stopped)
+    exit_code: int | None = None
+    output: str = ""
+
+    def outcome(self) -> str:
+        if self.ok is None:
+            return "no result seen"
+        if self.ok:
+            return "ok"
+        return "failed" + (f" (exit code {self.exit_code})" if self.exit_code is not None else "")
+
+
 @dataclass
 class Activity:
     """What an agent did during one run, collected from its events."""
@@ -113,6 +146,7 @@ class Activity:
     files: list[str] = field(default_factory=list)  # paths written or edited
     messages: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    commands: list[Command] = field(default_factory=list)
 
     # Claude Code and Qwen Code tool names; Codex reports file_change results instead.
     _WRITE_TOOLS = ("Write", "Edit", "NotebookEdit", "MultiEdit", "write_file", "edit", "replace", "notebook_edit")
@@ -123,10 +157,17 @@ class Activity:
             name, inp = event.data.get("name"), event.data.get("input") or {}
             if name in self._WRITE_TOOLS and inp.get("file_path"):
                 self._file(inp["file_path"])
+            if isinstance(inp.get("command"), str):
+                self.commands.append(Command(inp["command"], event.data.get("id")))
         elif event.kind == TOOL_RESULT and event.data.get("name") == "file_change":
             for change in event.data.get("changes") or []:
                 if change.get("path"):
                     self._file(change["path"])
+        elif event.kind == TOOL_RESULT:
+            done = next((c for c in reversed(self.commands) if c.id and c.id == event.data.get("id")), None)
+            if done:
+                done.ok, done.exit_code = event.data.get("ok"), event.data.get("exit_code")
+                done.output = event.text
         elif event.kind == MESSAGE:
             self.messages.append(event.text)
         elif event.kind == ERROR:
@@ -137,13 +178,28 @@ class Activity:
             self.files.append(path)
 
 
-def git_state(workdir: Path) -> str | None:
-    """`git status --short` for the handoff, if the workdir is a git repo."""
+MAX_LINES = 60  # of git output in a note
+
+
+def _git(workdir: Path, *args: str) -> str | None:
     try:
-        res = subprocess.run(["git", "status", "--short"], cwd=workdir, capture_output=True, text=True, timeout=10)
+        res = subprocess.run(["git", *args], cwd=workdir, capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return res.stdout.strip() if res.returncode == 0 else None
+    if res.returncode != 0:
+        return None
+    # Not strip(): the first column of `git status --short` may be a space, and it means something.
+    lines = [line for line in res.stdout.rstrip().splitlines() if ".agent-hopper/" not in line]
+    more = len(lines) - MAX_LINES
+    return "\n".join(lines[:MAX_LINES] + ([f"... and {more} more lines"] if more > 0 else []))
+
+
+def git_state(workdir: Path) -> dict[str, str]:
+    """The last commit and what changed since, for a Handoff; empty outside git."""
+    state = {"git_head": _git(workdir, "log", "-1", "--format=%h %s"),
+             "git_status": _git(workdir, "status", "--short"),
+             "git_diff": _git(workdir, "diff", "--stat", "HEAD")}
+    return {k: v for k, v in state.items() if v}
 
 
 @dataclass
@@ -157,14 +213,14 @@ class Handoff:
     activity: Activity
     from_session: str | None = None
     git_status: str | None = None
+    git_head: str | None = None  # the last commit
+    git_diff: str | None = None  # git diff --stat since it
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def mechanical_note(self) -> str:
         a = self.activity
         lines = ["_The previous agent had no quota left to write a note. "
-                 "This summary was built from what it did._", "", "## Files it wrote or edited"]
-        lines += [f"- {f}" for f in a.files] or ["- (none recorded)"]
-        lines += ["", "## Its last actions"]
+                 "This summary was built from what it did._", "", "## Its last actions"]
         lines += [f"- {t}" for t in a.tool_calls[-15:]] or ["- (none recorded)"]
         if a.messages:
             lines += ["", "## Its last message", "", a.messages[-1]]
@@ -175,6 +231,34 @@ class Handoff:
     @property
     def effective_note(self) -> str:
         return self.note.strip() if self.note and self.note.strip() else self.mechanical_note()
+
+    def recorded(self) -> str:
+        """What agent-hopper saw for itself, whatever the note says."""
+        a, lines = self.activity, []
+        if self.git_head:
+            lines += [f"- Last commit: {self.git_head}", ""]
+        if self.git_status:
+            lines += ["`git status --short`:", "", "```", self.git_status, "```", ""]
+        if self.git_diff:
+            lines += ["`git diff --stat HEAD`:", "", "```", self.git_diff, "```", ""]
+        if a.files:
+            lines += ["Files it wrote or edited:", "", *(f"- {f}" for f in a.files), ""]
+        if a.commands:
+            lines += ["Its last commands:", "",
+                      *(f"- `{' '.join(c.text.split())[:300]}`: {c.outcome()}" for c in a.commands[-10:]), ""]
+        check = next((c for c in reversed(a.commands) if _CHECK.search(c.text)), None)
+        if check:
+            lines += [f"The last check it ran, `{' '.join(check.text.split())[:300]}`: {check.outcome()}", ""]
+            if check.output.strip():
+                lines += ["```", check.output.strip()[-1500:], "```", ""]
+        elif a.files:
+            lines += ["No test or other check was seen after its changes.", ""]
+        return "## Recorded by agent-hopper\n\n" + "\n".join(lines).rstrip() if lines else ""
+
+    @property
+    def full_note(self) -> str:
+        """What the next agent reads: the note, then what was recorded."""
+        return "\n\n".join(part for part in (self.effective_note, self.recorded()) if part)
 
     def to_markdown(self) -> str:
         to = self.to_agent.describe() if self.to_agent else "nobody (every agent for this role is out of quota)"
@@ -192,13 +276,8 @@ class Handoff:
             "",
             "# Note",
             "",
-            self.effective_note,
+            self.full_note,
         ]
-        if self.note and self.activity.files:  # the mechanical note already lists them
-            head += ["", "## Files written or edited (recorded by agent-hopper)", ""]
-            head += [f"- {f}" for f in self.activity.files]
-        if self.git_status:
-            head += ["", "## git status at handover", "", "```", self.git_status, "```"]
         return "\n".join(head) + "\n"
 
     def save(self, workdir: Path) -> Path:
@@ -279,8 +358,10 @@ class HandoverRunner:
                  poll_interval: float = 60.0, wrap_up_timeout: float = 300.0, system_prompt: str | None = None,
                  mcp_servers: list | None = None,
                  on_event: EventHook | None = None, on_notice: NoticeHook | None = None,
-                 on_session: SessionHook | None = None) -> None:
+                 on_session: SessionHook | None = None, safety: Safety | None = None) -> None:
+        """safety: what the agents are refused ([safety]; default: the guard rules)."""
         self.role, self.rules, self.providers = role, rules, providers
+        self.safety = safety or Safety()
         self.on_session = on_session
         self.system_prompt, self.mcp_servers = system_prompt, list(mcp_servers or [])
         self.workdir, self.access, self.timeout = Path(workdir), access, timeout
@@ -359,11 +440,11 @@ class HandoverRunner:
             nxt = candidates[index + 1] if index + 1 < len(candidates) else None
             handoff = Handoff(task=task, role=self.role.name, from_agent=spec, to_agent=nxt, reason=reason,
                               note=note, activity=activity, from_session=result.session_id,
-                              git_status=git_state(self.workdir))
+                              **git_state(self.workdir))
             path = handoff.save(self.workdir)
             chain.handoffs.append(path)
             self.notice(f"handover saved: {path}" + (f" -> {nxt.describe()}" if nxt else ""))
-            prompt = takeover_prompt(task, spec.describe(), handoff.effective_note)
+            prompt = takeover_prompt(task, spec.describe(), handoff.full_note)
 
         chain.out_of_quota = True
         self.notice(f"{self.role.name}: no agent with quota left; resume later with "
@@ -394,7 +475,9 @@ class HandoverRunner:
                  timeout: float | None = None, tools: bool = True) -> RunRequest:
         return RunRequest(prompt=prompt, workdir=self.workdir, model=spec.model, effort=spec.effort,
                           access=access or self.access, resume=resume, timeout=timeout or self.timeout,
-                          system_prompt=self.system_prompt, mcp_servers=self.mcp_servers if tools else [])
+                          system_prompt=self.system_prompt, mcp_servers=self.mcp_servers if tools else [],
+                          max_turns=self.role.max_turns if tools else None, sandbox=self.role.sandbox,
+                          deny=self.safety.rules())
 
     def _run_one(self, provider: Provider, spec: AgentSpec, prompt: str,
                  resume: str | None) -> tuple[RunResult, Activity, Decision | None]:
@@ -442,6 +525,12 @@ class HandoverRunner:
                 last_quota = time.monotonic()
                 check(self._read_quota(provider))
         worker.join(timeout=5)
+        # Auto mode or a guard rule refused these and the run went on without them. Below auto, a
+        # refusal only means the level does not allow the tool, which the agent is told anyway.
+        if run.result.denied and self.access in ("auto", "full"):
+            shown = run.result.denied[:5]
+            self.notice(f"{self.role.name}: {len(run.result.denied)} action(s) were refused: " + "; ".join(shown)
+                        + ("; …" if len(run.result.denied) > len(shown) else ""))
         return run.result, activity, stopped
 
     def _ask_for_note(self, provider: Provider, spec: AgentSpec, session_id: str) -> str | None:

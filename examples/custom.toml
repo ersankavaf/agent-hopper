@@ -42,3 +42,4 @@ model = "haiku"
 effort = "low"
 fallbacks = [{ provider = "codex", model = "gpt-6-luna", effort = "low" }]
 access = "full"
+isolation = "worktree"   # each subtask works in a git worktree of its own, so several can run at once

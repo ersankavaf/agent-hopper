@@ -146,6 +146,13 @@ class ClaudeProvider(Provider):
     executable = "claude"
     supports_mcp = True
 
+    def count_tokens(self, usage: dict) -> dict[str, int]:
+        """Claude counts what it wrote to the cache apart from input_tokens."""
+        out = super().count_tokens(usage)
+        if out:
+            out["input"] += int(usage.get("cache_creation_input_tokens") or 0)
+        return out
+
     def list_models(self) -> list[ModelInfo]:
         return list(MODELS)
 
@@ -165,14 +172,16 @@ class ClaudeProvider(Provider):
     can_resume_interactive = True
 
     supports_lead_cli = True
+    supports_guard = True
 
     def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None,
-                            resume=None, session_id=None, access=None, hooks=None):
+                            resume=None, session_id=None, access=None, hooks=None, deny=(), sandbox=False):
         from .base import InteractiveCommand
         timeout = max((s.tool_timeout_s for s in mcp_servers), default=0)
         return InteractiveCommand(
             interactive_argv(instructions=instructions, mcp_servers=mcp_servers, model=model, effort=effort,
-                             status=status, resume=resume, session_id=session_id, access=access, hooks=hooks),
+                             status=status, resume=resume, session_id=session_id, access=access, hooks=hooks,
+                             deny=deny, sandbox=sandbox),
             {"MCP_TOOL_TIMEOUT": str(timeout * 1000)} if timeout else {})
 
     def read_quota(self, *, allow_spend: bool = False) -> QuotaReport:
@@ -232,6 +241,9 @@ _ACCESS_FLAGS = {
     "read-only": ["--permission-mode", "dontAsk", "--allowedTools", "Read Grep Glob WebSearch WebFetch"],
     "workspace-write": ["--permission-mode", "dontAsk", "--allowedTools",
                         "Read Grep Glob WebSearch WebFetch Edit Write NotebookEdit"],
+    # Claude Code's auto mode: a classifier checks every action beyond reading and editing project
+    # files. A refused action is denied and the run goes on (RunResult.denied).
+    "auto": ["--permission-mode", "auto"],
     "full": ["--permission-mode", "bypassPermissions"],
 }
 _LIMIT_HINTS = ("usage limit", "limit reached", "rate limit")
@@ -247,6 +259,10 @@ def build_run_command(req: RunRequest) -> list[str]:
         args += ["--resume", req.resume]
     if req.system_prompt:
         args += ["--append-system-prompt", req.system_prompt]
+    if req.max_turns:
+        args += ["--max-turns", str(req.max_turns)]
+    if settings := session_settings(deny=req.deny, sandbox=req.sandbox):
+        args += ["--settings", json.dumps(settings)]
     access = list(_ACCESS_FLAGS[req.access])
     if req.mcp_servers:
         args += ["--mcp-config", mcp_config_json(req.mcp_servers)]
@@ -254,6 +270,19 @@ def build_run_command(req: RunRequest) -> list[str]:
             i = access.index("--allowedTools") + 1
             access[i] += "".join(f" mcp__{s.name}__{t}" for s in req.mcp_servers for t in s.tools)
     return args + access
+
+
+def session_settings(*, deny=(), sandbox: bool = False) -> dict[str, Any]:
+    """Settings for one session (--settings): rules it must refuse, which hold in
+    every permission mode, and the OS-level sandbox for shell commands. Nothing
+    is written to the user's own settings."""
+    settings: dict[str, Any] = {}
+    if deny:
+        settings["permissions"] = {"deny": list(deny)}
+    if sandbox:
+        # Strict: a command the sandbox stops is not retried outside it.
+        settings["sandbox"] = {"enabled": True, "allowUnsandboxedCommands": False}
+    return settings
 
 
 def mcp_config_json(servers) -> str:
@@ -265,19 +294,22 @@ def mcp_config_json(servers) -> str:
 _INTERACTIVE_ACCESS = {
     "read-only": ["--disallowedTools", "Edit Write NotebookEdit Bash"],
     "workspace-write": ["--permission-mode", "acceptEdits"],
+    "auto": ["--permission-mode", "auto"],
     "full": ["--dangerously-skip-permissions"],
 }
 
 
 def interactive_argv(*, instructions: str, mcp_servers, model: str | None, effort: str | None,
                      status=None, resume: str | None = None, session_id: str | None = None,
-                     access: str | None = None, hooks: dict[str, str] | None = None) -> list[str]:
+                     access: str | None = None, hooks: dict[str, str] | None = None, deny=(),
+                     sandbox: bool = False) -> list[str]:
     args = ["claude"]
     if resume:
         args += ["--resume", resume]
     elif session_id:
         args += ["--session-id", session_id]
-    settings: dict[str, Any] = {}  # for this session only; the user's own settings files stay as they are
+    # For this session only; the user's own settings files stay as they are.
+    settings: dict[str, Any] = session_settings(deny=deny, sandbox=sandbox)
     if status is not None:
         settings["statusLine"] = {"type": "command", "command": status.command, "refreshInterval": status.refresh_s}
     if hooks:
@@ -352,10 +384,16 @@ def parse_stream_line(event: dict[str, Any], state: RunState) -> list[AgentEvent
         res.usage = {**(event.get("usage") or {}), "num_turns": event.get("num_turns"),
                      "total_cost_usd": event.get("total_cost_usd")}
         res.ok = not event.get("is_error") and event.get("subtype") == "success"
-        if not res.ok:
+        res.denied = [_describe_tool(str(d.get("tool_name") or "?"), d.get("tool_input") or {})
+                      for d in event.get("permission_denials") or [] if isinstance(d, dict)]
+        if event.get("subtype") == "error_max_turns":
+            res.error = ("stopped at the turn limit (max_turns in the setup file); the work may be unfinished"
+                         + (f": {res.final_text}" if res.final_text else ""))
+        elif not res.ok:
             res.error = res.final_text or event.get("subtype") or "claude reported an error"
             if any(h in res.error.lower() for h in _LIMIT_HINTS):
                 res.quota_exhausted = True
+        if not res.ok:
             out.append(AgentEvent(ERROR, res.error, raw=event))
     return out
 
