@@ -51,6 +51,7 @@ src/agent_hopper/
   checks.py         runs the project's own checks (tests, linters) after a role's work; git changes for reviewers
   standards.py      the project's review standard (REVIEW.md): given to reviewers, drafted when missing
   worktree.py       subtasks in a git worktree of their own, and how many run at once
+  longjobs.py       long jobs (training, cluster runs) agents start detached: `agent-hopper jobs`
   doctor.py         `agent-hopper doctor`: how a project is set up for agents
   impact.py         records what a review changed about the work (`agent-hopper stats`)
   pair.py           the lead pair: propose, review, agree, implement, read results

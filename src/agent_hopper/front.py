@@ -46,7 +46,7 @@ from typing import Any
 
 from . import checks as checks_mod
 from . import config as config_mod
-from . import impact, mcpserver, orchestrator, proc, standards
+from . import impact, longjobs, mcpserver, orchestrator, proc, standards
 from . import run as run_mod
 from . import status as status_mod
 from .config import AgentSpec, Config
@@ -245,6 +245,10 @@ def instructions(pair: Pair, front: Member, *, hooks: bool, catch_up: str = "") 
                                     start_rule=START_AUTO if auto else START_HOOK if hooks else START_TOOL,
                                     note_rule="" if hooks else NOTE_RULE)
     from . import delegate as delegate_mod
+    if pair.lead.acceptance:
+        text += "\n\n" + checks_mod.ACCEPTANCE_NOTE.format(path=pair.lead.acceptance)
+    if config_mod.effective_access(pair.lead.access, pair.opts.access) in ("auto", "full"):
+        text += "\n\n" + longjobs.instructions()
     if delegate_mod.delegate_roles(pair.cfg, pair.role):  # the role also hands subtasks on
         text += "\n\n" + delegate_mod.delegator_instructions(pair.cfg, pair.role)
     if catch_up:
@@ -269,26 +273,32 @@ def on_prompt(pair: Pair, front_key: str, payload: dict[str, Any]) -> dict[str, 
     auto = pair.lead.partner_when == "auto" and not prompt.lower().startswith(PAIR_PREFIX)
     n = pair.store.new_turn({"user": prompt, "answer": "", "front": front.name, "solo": solo,
                              **({"asked": False} if auto else {})})
-    if pair.lead.checks:
+    if pair.lead.checks or pair.lead.acceptance:
         _save_checks(pair, start=checks_mod.fingerprint(pair.opts.workdir))
+    if pair.lead.acceptance:  # how the user's tests stand before this message's work
+        _save_checks(pair, acceptance=checks_mod.acceptance_state(pair.opts.workdir, pair.lead.acceptance))
     _save_checks(pair, base=checks_mod.head(pair.opts.workdir))  # what partner_check compares the work with
     pair.reload()
     if isinstance(payload.get("session_id"), str) and payload["session_id"]:
         front.session = payload["session_id"]
     front.seen = n
     pair.save_member(front)
+    store = longjobs.Store(pair.opts.workdir)
+    ended = store.untold()
+    told = longjobs.ended_note(pair.opts.workdir, ended) + "\n\n" if ended else ""
+    store.mark_told(ended)
     if solo:
-        return _context(SOLO_CONTEXT)
+        return _context(told + SOLO_CONTEXT)
     if not prompt:
-        return {}
+        return _context(told.strip()) if told else {}
     if auto:
-        return _context(AUTO_CONTEXT.format(partner=pair.other(front).name))
+        return _context(told + AUTO_CONTEXT.format(partner=pair.other(front).name))
     inbox = inbox_dir(pair.opts.workdir, pair.role)
     inbox.mkdir(parents=True, exist_ok=True)
     tmp = inbox / f".{n}.tmp"
     tmp.write_text(json.dumps({"n": n, "prompt": prompt}, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, inbox / f"{n:06d}.json")
-    return _context(HOOK_CONTEXT.format(partner=pair.other(front).name))
+    return _context(told + HOOK_CONTEXT.format(partner=pair.other(front).name))
 
 
 def on_stop(pair: Pair, payload: dict[str, Any]) -> dict[str, Any]:
@@ -335,14 +345,14 @@ def _check_turn(pair: Pair, *, again: bool, codes: dict[str, int | None]) -> dic
     is told. codes: gets each check's exit code, as far as it is known.
     again: the CLI says this stop already follows a blocked one."""
     commands, workdir = pair.lead.checks, pair.opts.workdir
-    if not commands or pair.lead.access == "read-only":
+    if not (commands or pair.lead.acceptance) or pair.lead.access == "read-only":
         return {}
     now, known = checks_mod.fingerprint(workdir), _load_checks(pair)
     if now is not None and now == known.get("passed"):
         codes.update(dict.fromkeys(commands, 0))
     if now is None or now in (known.get("start"), known.get("passed")):
         return {}  # no git to tell, nothing changed, or this very state passed already
-    results = checks_mod.run_checks(commands, workdir, total=CHECK_BUDGET)
+    results = _role_checks(pair, known, total=CHECK_BUDGET)
     codes.update(impact.codes(results))
     summary = checks_mod.summary(results)
     if turns := pair.store.turns():
@@ -363,6 +373,15 @@ def _check_turn(pair: Pair, *, again: bool, codes: dict[str, int | None]) -> dic
             checks_mod.report(results) + f"\nFix what your work broke, then finish (try {tries + 1} of "
             f"{CHECK_TRIES}). If a check failed before your work too and has nothing to do with it, leave it and "
             "tell the user, with the evidence."}
+
+
+def _role_checks(pair: Pair, known: dict[str, Any], **kwargs: Any) -> list[checks_mod.Check]:
+    """The role's checks, and whether the acceptance tests are as they were when the message came."""
+    results = checks_mod.run_checks(pair.lead.checks, pair.opts.workdir, **kwargs) if pair.lead.checks else []
+    if pair.lead.acceptance:
+        before = known.get("acceptance") if isinstance(known.get("acceptance"), dict) else None
+        results.append(checks_mod.acceptance_check(pair.opts.workdir, pair.lead.acceptance, before))
+    return results
 
 
 def _context(text: str) -> dict[str, Any]:
@@ -565,9 +584,9 @@ class Desk:
         self._note(f"Work report: {report}")
         access = config_mod.effective_access(self.pair.lead.access, self.opts.access)
         evidence, results = "", []
-        if self.pair.lead.checks and access != "read-only":
+        if (self.pair.lead.checks or self.pair.lead.acceptance) and access != "read-only":
             progress("running the project's checks")
-            results = checks_mod.run_checks(self.pair.lead.checks, self.opts.workdir)
+            results = _role_checks(self.pair, _load_checks(self.pair))
             if all(c.code == 0 for c in results):
                 _save_checks(self.pair, passed=checks_mod.fingerprint(self.opts.workdir))
             evidence = checks_mod.report(results) + "\n"

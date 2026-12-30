@@ -218,7 +218,10 @@ class ReviewedRunner:
         once the work is done. critic_prompt: the first review's prompt instead
         of CRITIC_PROMPT, with the same {task} and {report} fields.
         fresh_prompt: see HandoverRunner.run."""
-        self._before = checks_mod.fingerprint(self.workdir) if self.role.checks else None
+        verified = self.role.checks or self.role.acceptance
+        self._before = checks_mod.fingerprint(self.workdir) if verified else None
+        self._accepted = checks_mod.acceptance_state(self.workdir, self.role.acceptance) \
+            if self.role.acceptance else None
         self._base = checks_mod.head(self.workdir) if self.role.critic else None  # what the review compares with
         chain = self._actor().run(task, prompt=prompt, resume=resume, fresh_prompt=fresh_prompt)
         result = ReviewedResult(chain, chains=[chain])
@@ -300,10 +303,13 @@ class ReviewedRunner:
 
     def _run_checks(self, result: ReviewedResult) -> None:
         # Read-only work changed nothing, and nothing may be written for it.
-        if not self.role.checks or self.kwargs.get("access") == "read-only":
+        if not (self.role.checks or self.role.acceptance) or self.kwargs.get("access") == "read-only":
             return
-        self.notice(f"{self.role.name}: running {len(self.role.checks)} check(s)")
-        result.checks = checks_mod.run_checks(self.role.checks, self.workdir)
+        if self.role.checks:
+            self.notice(f"{self.role.name}: running {len(self.role.checks)} check(s)")
+        result.checks = checks_mod.run_checks(self.role.checks, self.workdir) if self.role.checks else []
+        if self.role.acceptance:
+            result.checks.append(checks_mod.acceptance_check(self.workdir, self.role.acceptance, self._accepted))
         self.notice(f"{self.role.name}: {checks_mod.summary(result.checks)}")
 
     def _send_back(self, result: ReviewedResult, task: str, who: str, issues: str) -> ChainResult:

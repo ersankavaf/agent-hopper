@@ -543,7 +543,7 @@ class Pair:
         self.on_answer = on_answer or (lambda text: None)
         self.step_timeout = step_timeout
         self.store = PairStore(opts.workdir, role)
-        limits = {"max_turns": rc.max_turns, "sandbox": rc.sandbox}
+        limits = {"max_turns": rc.max_turns, "sandbox": rc.sandbox, "acceptance": rc.acceptance}
         self.a = Member("a", RoleConfig(role, rc.primary, list(rc.fallbacks), **limits))
         self.b = Member("b", RoleConfig(f"{role}-partner", rc.partner, list(rc.partner_fallbacks), **limits))
         self.main = self.a  # who does the work; the other one is the second mind
@@ -665,9 +665,10 @@ class Pair:
 
     def _system(self, m: Member, solo: bool) -> str:
         other = self._other(m)
-        if solo:
-            return SOLO_SYSTEM.format(other=other.name)
-        return PAIR_SYSTEM.format(me=m.name, other=other.name)
+        text = SOLO_SYSTEM.format(other=other.name) if solo else PAIR_SYSTEM.format(me=m.name, other=other.name)
+        if self.lead.acceptance:
+            text += "\n\n" + checks_mod.ACCEPTANCE_NOTE.format(path=self.lead.acceptance)
+        return text
 
     # -------------------------------------------------------------- turn
 

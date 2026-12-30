@@ -189,6 +189,40 @@ def suggested(text: str, known: list[str]) -> list[str]:
     return out[:3]
 
 
+ACCEPTANCE_NOTE = ("The acceptance tests in {path} are the user's, written before the work: make the work pass "
+                   "them, and never change, move or delete them. If one looks wrong, say so to the user instead.")
+
+
+def acceptance_state(workdir: Path, path: str) -> dict[str, str]:
+    """Each acceptance file (relative name) and a hash of its content."""
+    root = Path(workdir)
+    target = root / path
+    files = [target] if target.is_file() else sorted(p for p in target.rglob("*") if p.is_file()) \
+        if target.is_dir() else []
+    out = {}
+    for f in files:
+        if "__pycache__" in f.parts or f.suffix == ".pyc":
+            continue
+        with contextlib.suppress(OSError):
+            out[f.relative_to(root).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
+    return out
+
+
+def acceptance_check(workdir: Path, path: str, before: dict[str, str] | None) -> Check:
+    """Whether the work left the acceptance tests as they were: a check that
+    fails when one was changed, added or removed."""
+    name = f"acceptance tests in {path} unchanged"
+    if before is None:
+        return Check(name, None, note="how they stood before the work is not known")
+    now = acceptance_state(workdir, path)
+    changed = sorted(n for n in before.keys() | now.keys() if before.get(n) != now.get(n))
+    if not changed:
+        return Check(name, 0, f"{len(now)} file(s) as before")
+    return Check(name, 1, "changed by the work: " + ", ".join(changed[:20])
+                 + "\nPut them back as they were (git restore them, or ask the user); "
+                   "they are the user's tests, not part of the work.")
+
+
 def head(workdir: Path) -> str | None:
     """The commit the work starts from; None outside git or before a first commit."""
     try:
