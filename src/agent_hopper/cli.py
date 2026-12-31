@@ -288,6 +288,14 @@ def offer_checks(cfg: config_mod.Config, workdir: Path, ask=None, say=print) -> 
     return new or cfg
 
 
+def _warn_no_git(cfg: config_mod.Config, workdir: Path) -> None:
+    """Checks are run when git shows that the work changed files: say so when there is no git."""
+    from . import doctor
+    if any(rc.checks or rc.acceptance for rc in cfg.roles.values()) and not doctor.in_git(workdir):
+        display.warning("this folder is not a git repository, so agent-hopper cannot see what the agents change "
+                        "and will not run your checks. Run git init here to have them run.")
+
+
 def cmd_checks(args: argparse.Namespace) -> int:
     """List or change a role's checks in the setup file, keeping its comments."""
     try:
@@ -1043,6 +1051,7 @@ def cmd_reception(args: argparse.Namespace) -> int:
     if not getattr(args, "quiet", False):
         cfg = offer_checks(cfg, workdir)
         offer_review_standard(cfg, workdir)
+        _warn_no_git(cfg, workdir)
     front = cfg.front_role()
     if front != config_mod.RECEPTIONIST:
         if front and cfg.roles[front].partner:  # a pair: the chair's own CLI, the partner in the background

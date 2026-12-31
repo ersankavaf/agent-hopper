@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -170,9 +171,32 @@ def _safety(cfg: Config) -> list[Finding]:
     return out
 
 
+def in_git(root: Path) -> bool:
+    try:
+        res = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, text=True,
+                             timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return res.returncode == 0 and res.stdout.strip() == "true"
+
+
+def _git(root: Path) -> list[Finding]:
+    if in_git(root):
+        return []
+    return [Finding(WARN, "this folder is not a git repository: agent-hopper cannot see what the agents changed, "
+                          "so it never runs your checks, and the partner and critics get no diff of the work",
+                    "git init in this folder, and commit now and then")]
+
+
+NEW_PROJECT = Finding(HINT, "a new project with little code yet: AGENTS.md, REVIEW.md and the test command come with "
+                            "the code", "the lead writes AGENTS.md and REVIEW.md once there is working code; add a test "
+                                        "command when there is something to test: agent-hopper checks add \"<command>\"")
+
+
 def examine(cfg: Config, root: Path) -> list[Finding]:
     root = Path(root)
-    return [*_instructions(root), *_checks(cfg, root), *_review(cfg, root), *_isolation(cfg, root), *_safety(cfg)]
+    notes = [*_instructions(root), *_checks(cfg, root), *_review(cfg, root)] if standards.has_code(root) else [NEW_PROJECT]
+    return [*_git(root), *notes, *_isolation(cfg, root), *_safety(cfg)]
 
 
 def render(findings: list[Finding]) -> str:

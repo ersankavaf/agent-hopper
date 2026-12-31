@@ -9,6 +9,19 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.8
+
+- Fix: `agent-hopper stats` counted a Codex partner's tokens many times over. A resumed Codex
+  session reports its totals so far, not the step's own, and each step's total was added up.
+  agent-hopper now counts the difference to the last total it saw for that session.
+- When you add a line while the lead and its partner are still working on your message, the
+  partner's research is no longer thrown away: the lead gets it, with your new line and a note that
+  the partner has not seen it, instead of being told to start the partner again.
+- `agent-hopper doctor` says when the folder is not a git repository: agent-hopper then cannot see
+  what the agents changed, so it never runs your checks, and reviewers get no diff. Starting
+  agent-hopper with checks in such a folder says so too. In a new project with little code it no
+  longer asks for AGENTS.md, REVIEW.md and checks: they come with the code.
+
 ## 0.4.7
 
 - Fix: a subagent's report or a background task's notice (which Claude Code puts in the

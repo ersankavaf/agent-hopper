@@ -735,7 +735,8 @@ class Pair:
         self._last_text.pop(m.key, None)
         chain = runner.run(prompt, prompt=prompt, resume=resume, fresh_prompt=fresh_prompt)
         if m is not self.main and not self._other(m).out:  # what a second mind costs (impact.py)
-            impact.Ledger(self.opts.workdir).tokens(m.name, "discussion", impact.chain_tokens(chain, self.providers))
+            impact.Ledger(self.opts.workdir).tokens(m.name, "discussion", impact.chain_tokens(chain, self.providers,
+                                                                                           self.opts.workdir))
         for path in chain.handoffs:  # a discussion step has nothing to hand over
             path.unlink(missing_ok=True)
         ran = next((a for a in reversed(chain.attempts) if a.result), None)

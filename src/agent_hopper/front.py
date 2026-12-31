@@ -150,6 +150,9 @@ HOOK_CONTEXT = ("agent-hopper: your partner {partner} got this message too and i
                 "talk or a plain question).")
 AUTO_CONTEXT = ("agent-hopper: your partner {partner} has not seen this message. Decide how much of it this needs: "
                 "alone, check (partner_check after the work) or discuss (partner_start now, before your own proposal).")
+SINCE_NOTE = ("agent-hopper: the user has written since this proposal was asked for, and your partner has not "
+              "seen it:\n{messages}\nIf it changes the request, tell your partner in partner_discuss; if it is a "
+              "new request, call partner_start.")
 SOLO_CONTEXT = "agent-hopper: the user sent this to you alone (\"solo:\"). Do not use the partner tools for it."
 
 FRONT_PROPOSE = PROPOSE.replace("# Step 1 of 3: think on your own", "# Think it through on your own").replace(
@@ -526,9 +529,9 @@ class Desk:
                 return False, ("Your partner has not been asked about anything yet. Call partner_start with the "
                                "user's message.")
             n, turns = max(self.proposals), self.pair.store.turns()
-            if turns and turns[-1].get("asked") is False:
-                return False, ("Your partner has not been asked about the user's latest message. If you want its "
-                               "proposal, call partner_start first.")
+            # Messages the user sent since, which the partner has not seen: say so, but do not throw away
+            # the research under way (the user often adds a line while the work goes on).
+            since = [t["user"] for t in turns if t["n"] > n and t.get("asked") is False and t.get("user")]
             deadline, last = time.monotonic() + WAIT_LIMIT, ""
             while self.proposals[n].get("pending"):
                 if time.monotonic() > deadline:
@@ -538,6 +541,8 @@ class Desk:
                     last = self.step
                     progress(f"🤝 {self.partner.tag}: {last}")
             item = self.proposals[n]
+        if since and item["ok"]:
+            return True, item["text"] + "\n\n---\n" + SINCE_NOTE.format(messages="\n".join(f"> {m}" for m in since))
         return item["ok"], item["text"]
 
     def t_start(self, args: dict[str, Any], progress: mcpserver.Progress) -> tuple[bool, str]:

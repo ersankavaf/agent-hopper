@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -26,6 +27,9 @@ class DoctorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)  # a project with some code, in git
+        for name in ("a.py", "b.py", "c.py"):
+            (self.root / name).write_text("x = 1\n")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -73,6 +77,20 @@ class DoctorTests(unittest.TestCase):
                                                           + 'checks = ["pytest"]\n')), self.root)
         self.assertFalse([f for f in found if f.level == doctor.WARN], doctor.render(found))
         self.assertIn("Nothing to fix.", doctor.render(found))
+
+    def test_a_new_project_is_not_told_to_write_notes_yet(self):
+        for name in ("a.py", "b.py", "c.py"):
+            (self.root / name).unlink()
+        found = self.examine()
+        self.assertFalse([f for f in found if "AGENTS.md" in f.what and f.level == doctor.WARN])
+        self.assertFalse([f for f in found if "no checks" in f.what])
+        self.assertEqual(levels(found, "new project"), [doctor.HINT])
+
+    def test_outside_git_the_checks_cannot_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            found = doctor.examine(config.parse(tomllib.loads(CFG)), Path(d))
+        self.assertEqual(levels(found, "not a git repository"), [doctor.WARN])
+        self.assertFalse(levels(self.examine(), "not a git repository"))
 
     def test_guard_off_is_a_warning(self):
         self.assertEqual(levels(self.examine("[safety]\nguard = false\n"), "guard is off"), [doctor.WARN])

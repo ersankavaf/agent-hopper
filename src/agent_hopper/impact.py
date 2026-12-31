@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -136,16 +137,46 @@ def codes(checks: Iterable[Check]) -> dict[str, int | None]:
     return {c.command: c.code for c in checks}
 
 
-def chain_tokens(chain: ChainResult, providers: dict[str, Provider]) -> dict[str, int]:
-    """What all runs of a chain used together, as their providers report it."""
+TOTALS = Path(".agent-hopper") / "usage-totals.json"  # session id: the last totals a provider reported
+
+
+def chain_tokens(chain: ChainResult, providers: dict[str, Provider], workdir: Path | None = None) -> dict[str, int]:
+    """What all runs of a chain used together. A provider that reports a
+    resumed session's totals (usage_is_session_total) counts as the difference
+    to the totals last seen for that session, kept in `workdir`."""
     total: dict[str, int] = {}
     for attempt in chain.attempts:
         provider = providers.get(attempt.agent.provider)
         if attempt.result is None or provider is None:
             continue
-        for kind, n in provider.count_tokens(attempt.result.usage).items():
+        used = provider.count_tokens(attempt.result.usage)
+        session = attempt.result.session_id
+        if used and provider.usage_is_session_total and session and workdir is not None:
+            used = _since_last(Path(workdir), f"{provider.name}:{session}", used)
+        for kind, n in used.items():
             total[kind] = total.get(kind, 0) + n
     return total
+
+
+def _since_last(workdir: Path, key: str, now: dict[str, int]) -> dict[str, int]:
+    path = workdir / TOTALS
+    try:
+        seen = json.loads(path.read_text(encoding="utf-8"))
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    before = seen.get(key) if isinstance(seen.get(key), dict) else {}
+    if any(now.get(k, 0) < int(before.get(k, 0)) for k in now):  # a total that went down: a new count
+        before = {}
+    seen[key] = now
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(seen), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return {k: max(0, n - int(before.get(k, 0))) for k, n in now.items()}
 
 
 def read_verdict(text: str) -> tuple[str | None, list[str]]:

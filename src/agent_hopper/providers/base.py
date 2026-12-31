@@ -140,6 +140,10 @@ class Provider(ABC):
     #: on PATH). `agent-hopper configure` offers the first that can run when the
     #: CLI is missing. Empty: it is not offered.
     install_commands: ClassVar[tuple[tuple[tuple[str, ...], str], ...]] = ()
+    #: True when a resumed session reports the session's usage so far, not the
+    #: run's own (Codex). agent-hopper then counts the difference to the last
+    #: total it saw for that session (impact.chain_tokens).
+    usage_is_session_total: ClassVar[bool] = False
     #: What to run once after installing it, to sign in.
     sign_in_hint: ClassVar[str] = ""
 
