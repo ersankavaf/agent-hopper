@@ -23,9 +23,10 @@ Linux or macOS. No Python, no `sudo`, no API keys.
 curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | sh
 ```
 
-Then, in your project folder, pick your team. It asks a few questions, with the arrow keys
-(Enter takes the suggestion), and offers to install Claude Code or Codex if one is missing. The
-details (models, fallbacks, access, limits) get the suggested settings unless you ask to set them:
+Then, in your project folder, pick your team: the subscriptions and models, from lists you move
+through with the arrow keys (Enter takes the suggestion). It offers to install Claude Code or Codex
+if one is missing. The advanced settings (fallbacks, access, limits) keep the suggested values
+unless you choose to set them:
 
 ```bash
 agent-hopper configure

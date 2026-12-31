@@ -104,9 +104,9 @@ packaging/          build.py: the prebuilt executable; install.sh (repo root) in
   user's message so they can see it).
 - **Keep user-facing strings plain**: say what happened and what to do next.
 - **Setup questions: few, with the recommended answer as the default.** `configure` asks only what
-  everyone has to decide (the setup, the subscriptions, the test command). A new setting gets a
-  good default and, if it must be asked at all, goes behind the details question
-  (`wizard.DETAILS`). Choices go through `wizard.choose` / `wizard.confirm`, which show arrow-key
+  everyone has to decide (the setup, the subscriptions and their models, the test command). A new setting gets a
+  good default and, if it must be asked at all, goes behind the "advanced" choice
+  (`wizard.ask_details`). Choices go through `wizard.choose` / `wizard.confirm`, which show arrow-key
   menus in a terminal.
 
 ## Code style

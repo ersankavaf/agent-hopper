@@ -208,17 +208,16 @@ class CustomWizardTests(unittest.TestCase):
     def test_build_a_team_with_a_pair_and_delegation(self):
         answers = iter([
             "custom",
-            "architect", "designs things", "strong", "",           # name, does, strength, subscription
-            "y", "",                                                # a pair: partner beta
-            "y",                                                    # the details, asked once
-            "", "", "", "",                                         # models and efforts: big high, big high
+            "architect", "designs things", "strong", "", "", "",   # name, does, strength, provider/model/effort
+            "y", "", "", "",                                        # a pair: partner beta big high
+            "advanced",                                             # the advanced settings, asked once
             "", "",                                                 # no fallbacks (lead, partner)
             "auto",                                                 # when the partner joins
             "",                                                     # access
             "",                                                     # checks: none
             "y",                                                    # another role
-            "video", "ffmpeg jobs", "light", "",
-            "n", "", "", "", "full", "ffprobe out.mp4",              # model, effort, fallbacks, access, checks
+            "video", "ffmpeg jobs", "light", "", "", "",
+            "n", "", "full", "ffprobe out.mp4",                      # fallbacks, access, checks
             "n",                                                    # no more roles
             "video", "",                                            # architect -> video; video -> nobody
             "architect",                                            # talk to architect
@@ -236,7 +235,8 @@ class CustomWizardTests(unittest.TestCase):
         self.assertEqual(parse(config.render(cfg)).roles, cfg.roles)
 
     def test_without_the_details_a_role_gets_the_suggested_settings(self):
-        answers = iter(["custom", "coder", "writes code", "medium", "beta", "y", "", "", "", "n", ""])
+        answers = iter(["custom", "coder", "writes code", "medium", "beta", "", "", "y", "", "", "", "", "", "n",
+                        ""])
         cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(answers) or default, lambda s: None)
         coder = cfg.roles["coder"]
         self.assertEqual((coder.primary, coder.partner), (AgentSpec("beta", "small", "low"),
@@ -245,8 +245,8 @@ class CustomWizardTests(unittest.TestCase):
 
     def test_a_circle_is_broken_and_said(self):
         answers = iter(["custom",
-                        "x", "does x", "", "", "n", "", "",       # no pair, no details, no checks
-                        "y", "y", "does y", "", "", "n", "",
+                        "x", "does x", "", "", "", "", "n", "", "",  # no pair, go on, no checks
+                        "y", "y", "does y", "", "", "", "", "n", "",
                         "n",
                         "y", "x",                                  # x -> y, y -> x: a circle
                         ""])

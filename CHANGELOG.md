@@ -9,6 +9,15 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.5
+
+- `configure` lets you pick the model and how hard it thinks for every agent again, from the list;
+  it no longer picks them for you.
+- The question after the basics is now a choice of "continue" (the suggested settings for the
+  rest) or "advanced" (fallbacks, access, review rounds, step limit), not a long yes/no question.
+- The install script says what it did with color and icons: the version installed (and the one it
+  replaced), the checksum check, the AI CLIs it found, and the commands to run next.
+
 ## 0.4.4
 
 - `configure` asks with menus you move through with the arrow keys (or j/k, or a number), in color;

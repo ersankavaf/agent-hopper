@@ -1,3 +1,3 @@
 """agent-hopper: run your existing AI subscriptions as one multi-agent team."""
 
-__version__ = "0.4.4"
+__version__ = "0.4.5"
