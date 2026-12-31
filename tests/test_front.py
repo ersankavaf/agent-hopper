@@ -207,8 +207,12 @@ class FrontTests(unittest.TestCase):
         self.assertIn("düzelt", b.requests[0].prompt)  # the user's own words
         self.assertNotIn("gives my view away", b.requests[0].prompt)
         self.assertEqual(len(PairStore(self.workdir).turns()), 1)
-        self.prompt("sonraki")  # an old proposal does not answer a new message
-        self.assertFalse(desk.t_proposal({}, lambda t: None)[0])
+        self.prompt("ayrıca testleri de çalıştır")  # a line added while the work goes on
+        ok, text = desk.t_proposal({}, lambda t: None)
+        self.assertTrue(ok)  # the research is not thrown away...
+        self.assertIn("Plan B.", text)
+        self.assertIn("> ayrıca testleri de çalıştır", text)  # ...and the lead is told what the partner has not seen
+        self.assertIn("partner_start", text)
 
     def test_auto_obeys_the_users_prefixes(self):
         self.auto()

@@ -265,7 +265,7 @@ class ReviewedRunner:
                            + (critic_prompt or CRITIC_PROMPT).format(task=task.strip(), report=report))
             stood = {"checks": result.checks, "state": checks_mod.fingerprint(self.workdir)}
             critic_chain = self._critic().run(prompt_text, resume=critic_session)
-            stood["tokens"] = impact.chain_tokens(critic_chain, self.providers)
+            stood["tokens"] = impact.chain_tokens(critic_chain, self.providers, self.workdir)
             if not critic_chain.ok:
                 why = "critic unavailable" + (" (out of quota)" if critic_chain.out_of_quota else "")
                 result.reviews.append(Review(round_no, critic, None, note=why, **stood))

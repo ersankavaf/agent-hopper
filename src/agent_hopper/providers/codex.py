@@ -314,6 +314,7 @@ class CodexProvider(Provider):
         (("brew", "install", "--cask", "codex"), "brew"),
         (("npm", "install", "-g", "@openai/codex"), "npm"),
     )
+    usage_is_session_total = True  # turn.completed in `codex exec resume` gives the session's totals
     sign_in_hint = "run codex login and sign in with your ChatGPT subscription"
 
     def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None,

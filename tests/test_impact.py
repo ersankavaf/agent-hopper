@@ -99,3 +99,26 @@ class StatsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionTotalTests(unittest.TestCase):
+    """Codex reports a resumed session's totals: only the difference counts."""
+
+    def test_the_difference_to_the_last_total_is_counted(self):
+        from agent_hopper.config import AgentSpec
+        from agent_hopper.handover import Attempt, ChainResult
+        from agent_hopper.run import RunResult
+
+        def chain(total_in, cached, out, session="s1"):
+            result = RunResult("codex", ok=True, session_id=session,
+                               usage={"input_tokens": total_in, "cached_input_tokens": cached, "output_tokens": out})
+            return ChainResult(ok=True, final=result, attempts=[Attempt(AgentSpec("codex"), result)])
+
+        providers = {"codex": CodexProvider()}
+        with tempfile.TemporaryDirectory() as d:
+            first = impact.chain_tokens(chain(1000, 800, 50), providers, Path(d))
+            second = impact.chain_tokens(chain(2500, 2000, 120), providers, Path(d))
+            other = impact.chain_tokens(chain(300, 100, 10, session="s2"), providers, Path(d))
+        self.assertEqual(first, {"input": 200, "cached": 800, "output": 50})
+        self.assertEqual(second, {"input": 300, "cached": 1200, "output": 70})
+        self.assertEqual(other, {"input": 200, "cached": 100, "output": 10})
