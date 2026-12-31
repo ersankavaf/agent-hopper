@@ -103,8 +103,12 @@ def interactive(providers: dict[str, Provider], ask: Ask, say: Say,
     if len(active) > 1:
         lead_name = choose(ask, say, "\nWhich subscription leads? (the others take over when it runs out of quota)",
                            [(n, p.display_name) for n, p in active.items()], lead_name)
-    if not confirm(ask, say, DETAILS, False):
-        return default_config(active, lead=lead_name)
+    if not ask_details(ask, say):
+        cfg = default_config(active, lead=lead_name)
+        for tier, rc in cfg.roles.items():  # the models are yours to choose
+            say(f"\n[{tier}] {ROLES[tier]}")
+            rc.primary = _pick_model(ask, say, active[lead_name], tier, rc.primary, tier)
+        return cfg
 
     def pick_provider(prompt: str, default: str) -> Provider:
         while True:
@@ -219,9 +223,15 @@ def confirm(ask: Ask, say: Say, question: str, default: bool) -> bool:
     return yes(ask(f"{question} (y/n)", "y" if default else "n"))
 
 
-DETAILS = ("\nThat is all that is needed; everything else gets the suggested setting. Do you want to set the "
-           "details yourself too? (models, how hard they think, who takes over when quota runs out, what the agents "
-           "may do, review rounds, step limit)")
+DETAILS = "\nThe other settings: the suggested ones, or set them yourself?"
+DETAILS_OPTIONS = [("continue", "with the suggested settings for the rest"),
+                   ("advanced", "who takes over when quota runs out, what the agents may do, review rounds, "
+                                "step limit")]
+
+
+def ask_details(ask: Ask, say: Say) -> bool:
+    """Whether to ask the advanced settings too: "continue" (the default) skips them."""
+    return choose(ask, say, DETAILS, DETAILS_OPTIONS, "continue") == "advanced"
 
 
 def _status(name: str, quota: dict[str, QuotaReport | None] | None) -> str:
@@ -280,14 +290,6 @@ def _effort_default(provider: Provider, same: AgentSpec | None, model: str, tier
     effort = (same.effort if same and same.model == model else None) or (rec.effort if rec else None) \
         or (info.default_effort if info else None) or (efforts[-1] if efforts else "")
     return efforts[-1] if effort and efforts and effort not in efforts else effort
-
-
-def _suggested(provider: Provider, old: AgentSpec | None, tier: str) -> AgentSpec:
-    """The model and effort without asking: as in the old file, if it used
-    this subscription, else what the provider recommends for the tier."""
-    same = old if old and old.provider == provider.name else None
-    model = _model_default(provider, same, tier)
-    return AgentSpec(provider.name, model or None, _effort_default(provider, same, model, tier) or None)
 
 
 def _pick_model(ask: Ask, say: Say, provider: Provider, label: str, old: AgentSpec | None,
@@ -407,23 +409,20 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
             "Install a second CLI (such as Codex) for two different models.")
 
     old_chair = old_lead.primary if old_lead else None
-    chair_name = _pick_subscription(ask, say, providers, "Lead (writes the answer and does the work)", old_chair,
-                                    quota=quota, lead=True)
+    chair = _pick_agent(ask, say, providers, "Lead (writes the answer and does the work)", old_chair,
+                        quota=quota, lead=True)
+    chair_name = chair.provider
     others = {n: p for n, p in providers.items() if n != chair_name} or providers
     old_partner = old_lead.partner if old_lead and old_lead.partner else None
     partner_default = old_partner
     if partner_default is None and chair_name in others:  # one provider only
         partner_default = AgentSpec(chair_name)
     pool = {**others, **providers}  # the other subscription first
-    partner_name = _pick_subscription(ask, say, pool, "Partner (thinks it through with the lead and checks the result)",
-                                      partner_default or AgentSpec(_partner_default(others, providers, quota)),
-                                      quota=quota)
+    partner = _pick_agent(ask, say, pool, "Partner (thinks it through with the lead and checks the result)",
+                          partner_default or AgentSpec(_partner_default(others, providers, quota)), quota=quota)
     checks = ask_checks(ask, say, list(old_lead.checks) if old_lead else list(suggest_checks or []))
-    detail = confirm(ask, say, DETAILS, False)
 
-    if detail:
-        chair = _pick_model(ask, say, providers[chair_name], "Lead", old_chair)
-        partner = _pick_model(ask, say, pool[partner_name], "Partner", old_partner)
+    if ask_details(ask, say):
         lead_fallbacks = pick_fallbacks(ask, say, providers, quota, "the lead",
                                         alone="the partner carries on alone, and takes over the lead's CLI",
                                         current=old_lead.fallbacks if old_lead else None,
@@ -440,8 +439,6 @@ def guided(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
         rounds = ask_rounds(ask, say, old_lead.critic_rounds if old_lead else 2)
         max_turns = ask_max_turns(ask, say, old_lead, chair, partner)
     else:
-        chair = _suggested(providers[chair_name], old_chair, "lead")
-        partner = _suggested(pool[partner_name], old_partner, "lead")
         lead_fallbacks = list(old_lead.fallbacks) if old_lead else []
         partner_fallbacks = list(old_lead.partner_fallbacks) if old_lead else []
         when = old_lead.partner_when if old_lead else PARTNER_WHEN
@@ -556,26 +553,24 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
                       tier_default)
     tier = next(t for v, _, t in STRENGTHS if v == strength)
     old_primary = old.primary if old else None
-    primary_name = _pick_subscription(ask, say, providers, name, old_primary, quota=quota, lead=True)
+    primary = _pick_agent(ask, say, providers, name, old_primary, quota=quota, lead=True, tier=tier)
+    primary_name = primary.provider
     paired = confirm(ask, say, f"\nShould {name} work as a pair, with a partner from another subscription that "
                                f"thinks along and checks the result?", bool(old and old.partner))
     old_partner = old.partner if old and old.partner else None
-    partner_name = None
+    partner = None
     others = {n: p for n, p in providers.items() if n != primary_name} or providers
     pool = {**others, **providers}
     if paired:
-        partner_name = _pick_subscription(ask, say, pool, f"{name}'s partner",
-                                          old_partner or AgentSpec(_partner_default(others, providers, quota)),
-                                          quota=quota)
+        partner = _pick_agent(ask, say, pool, f"{name}'s partner",
+                              old_partner or AgentSpec(_partner_default(others, providers, quota)),
+                              quota=quota, tier=tier)
     if not details:
-        details.append(confirm(ask, say, DETAILS, False))
+        details.append(ask_details(ask, say))
     detail = details[0]
 
-    partner, partner_fallbacks = None, []
+    partner_fallbacks = []
     if detail:
-        primary = _pick_model(ask, say, providers[primary_name], name, old_primary, tier)
-        if partner_name:
-            partner = _pick_model(ask, say, pool[partner_name], f"{name}'s partner", old_partner, tier)
         fallbacks = pick_fallbacks(ask, say, providers, quota, name,
                                    alone=("the partner carries on alone" if paired else
                                           "the work waits until its quota is back"),
@@ -592,9 +587,6 @@ def _ask_role(ask: Ask, say: Say, providers: dict[str, Provider], quota, name: s
                         [(a, ACCESS_HELP[a]) for a in ACCESS_HELP], _access_default(old, *agents),
                         recommended=_access_default(None, *agents))
     else:
-        primary = _suggested(providers[primary_name], old_primary, tier)
-        if partner_name:
-            partner = _suggested(pool[partner_name], old_partner, tier)
         fallbacks = list(old.fallbacks) if old else []
         partner_fallbacks = list(old.partner_fallbacks) if old and partner else []
         when = (old.partner_when if old and old.partner else PARTNER_WHEN) if partner else "always"
@@ -656,13 +648,8 @@ def custom(providers: dict[str, Provider], ask: Ask, say: Say, current: Config |
                    old_front if old_front in dict(front_options) else next(iter(roles)))
     if front == RECEPTIONIST:
         old_rec = current.roles.get(RECEPTIONIST) if current else None
-        old_spec = old_rec.primary if old_rec else None
-        if details and details[0]:
-            rec_agent = _pick_agent(ask, say, providers, "The receptionist", old_spec, quota=quota, lead=True,
-                                    tier="receptionist")
-        else:
-            rec_name = _pick_subscription(ask, say, providers, "The receptionist", old_spec, quota=quota, lead=True)
-            rec_agent = _suggested(providers[rec_name], old_spec, "receptionist")
+        rec_agent = _pick_agent(ask, say, providers, "The receptionist", old_rec.primary if old_rec else None,
+                                quota=quota, lead=True, tier="receptionist")
         roles = {RECEPTIONIST: RoleConfig(RECEPTIONIST, rec_agent), **roles}
 
     handover = current.handover if current else HandoverRules()

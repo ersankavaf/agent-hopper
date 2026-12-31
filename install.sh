@@ -22,8 +22,20 @@ VERSION="${AGENT_HOPPER_VERSION:-latest}"
 HOME_DIR="${AGENT_HOPPER_HOME:-$HOME/.local/share/agent-hopper}"
 BIN_DIR="${AGENT_HOPPER_BIN_DIR:-$HOME/.local/bin}"
 
-say() { printf '%s\n' "agent-hopper: $*"; }
-fail() { printf '%s\n' "agent-hopper: error: $*" >&2; exit 1; }
+# Colors and icons only on a terminal (stdout stays one even with curl | sh), never
+# with NO_COLOR; icons need a UTF-8 locale, else plain ASCII marks.
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then
+  B="$(printf '\033[1m')" DIM="$(printf '\033[2m')" G="$(printf '\033[38;5;114m')" Y="$(printf '\033[38;5;221m')"
+  R="$(printf '\033[38;5;203m')" C="$(printf '\033[38;5;117m')" M="$(printf '\033[38;5;213m')" N="$(printf '\033[0m')"
+else
+  B="" DIM="" G="" Y="" R="" C="" M="" N=""
+fi
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *UTF-8* | *utf-8* | *UTF8* | *utf8*) I_TOP="🐇" I_GET="📦" I_OK="✅" I_LOCK="🔒" I_WARN="⚠️ " I_BOT="🤖" I_NEXT="👉" I_FAIL="❌" ;;
+  *) I_TOP="*" I_GET=">" I_OK="ok" I_LOCK="ok" I_WARN="!" I_BOT="-" I_NEXT="->" I_FAIL="error:" ;;
+esac
+say() { printf '%s\n' "  $*"; }
+fail() { printf '%s\n' "  $I_FAIL ${R}${B}$*${N}" >&2; exit 1; }
 
 case "$(uname -s)" in
   Linux) os=linux ;;
@@ -68,12 +80,18 @@ sha256() {
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-say "downloading $asset ($VERSION)"
+printf '\n%s\n\n' "$I_TOP ${M}${B}agent-hopper${N} ${DIM}installer${N}"
+old_version=""
+[ -x "$BIN_DIR/agent-hopper" ] && old_version="$("$BIN_DIR/agent-hopper" --version 2>/dev/null | awk '{print $NF}')" || true
+if [ "$VERSION" = latest ]; then which_one="the latest agent-hopper"; else which_one="agent-hopper ${VERSION#v}"; fi
+case "$os" in macos) os_name=macOS ;; *) os_name=Linux ;; esac
+say "$I_GET Downloading $which_one for $os_name ($arch)"
 download "$base/$asset" "$tmp/$asset" || fail "could not download $base/$asset"
 download "$base/SHA256SUMS" "$tmp/SHA256SUMS" || fail "could not download $base/SHA256SUMS"
 expected="$(grep " $asset\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)"
 [ -n "$expected" ] || fail "SHA256SUMS has no entry for $asset"
 [ "$(sha256 "$tmp/$asset")" = "$expected" ] || fail "checksum mismatch for $asset; nothing was installed"
+say "$I_LOCK Checksum verified ${DIM}(SHA256SUMS of the release)${N}"
 
 mkdir -p "$tmp/unpacked" "$HOME_DIR" "$BIN_DIR"
 tar -xzf "$tmp/$asset" -C "$tmp/unpacked"
@@ -87,22 +105,51 @@ mv "$tmp/unpacked/agent-hopper" "$HOME_DIR/agent-hopper"
 rm -rf "$HOME_DIR/agent-hopper.old"
 ln -sf "$HOME_DIR/agent-hopper/agent-hopper" "$BIN_DIR/agent-hopper"
 
-say "installed $("$BIN_DIR/agent-hopper" --version) in $HOME_DIR"
+new_version="$("$BIN_DIR/agent-hopper" --version | awk '{print $NF}')"
+echo
+if [ -n "$old_version" ] && [ "$old_version" != "$new_version" ]; then
+  say "$I_OK ${G}${B}agent-hopper $new_version installed successfully${N} ${DIM}(updated from $old_version)${N}"
+elif [ -n "$old_version" ]; then
+  say "$I_OK ${G}${B}agent-hopper $new_version installed successfully${N} ${DIM}(it was already this version)${N}"
+else
+  say "$I_OK ${G}${B}agent-hopper $new_version installed successfully${N}"
+fi
+say "   ${DIM}command${N}  $BIN_DIR/agent-hopper"
+say "   ${DIM}program${N}  $HOME_DIR"
+if [ -n "$old_version" ]; then
+  say "   ${DIM}your settings (agent-hopper.toml) and sessions are kept${N}"
+fi
 
+on_path=yes
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
-  *) say "$BIN_DIR is not on your PATH yet. Add this line to ~/.bashrc or ~/.zshrc, then open a new terminal:"
+  *) on_path=no
+     echo
+     say "$I_WARN ${Y}${B}$BIN_DIR is not on your PATH yet.${N} Add this line to ~/.bashrc or ~/.zshrc, then open a new terminal:"
      # shellcheck disable=SC2016  # $PATH is meant literally here
-     printf '    export PATH="%s:$PATH"\n' "$BIN_DIR" ;;
+     say "   ${C}export PATH=\"$BIN_DIR:\$PATH\"${N}" ;;
 esac
 
 found=""
-for cli in claude codex qwen agy muse; do
-  command -v "$cli" >/dev/null 2>&1 && found="$found $cli"
+for cli in "claude:Claude Code" "codex:Codex" "qwen:Qwen Code" "agy:Antigravity" "muse:Muse Code"; do
+  if command -v "${cli%%:*}" >/dev/null 2>&1; then
+    found="${found:+$found · }${cli#*:}"
+  fi
 done
+echo
 if [ -z "$found" ]; then
-  say "no AI CLI found yet: install and sign in to at least one, such as Claude Code or Codex CLI"
+  say "$I_WARN ${Y}No AI CLI found yet.${N} agent-hopper configure offers to install Claude Code or Codex for you."
 else
-  say "AI CLIs found:$found"
+  say "$I_BOT AI CLIs found: ${B}$found${N}"
 fi
-say "next: cd into your project and run: agent-hopper configure"
+
+echo
+say "$I_NEXT ${B}Next${N}, in your project folder:"
+say "   ${C}cd your-project${N}"
+if [ "$on_path" = yes ]; then
+  say "   ${C}agent-hopper configure${N}   ${DIM}# pick your team${N}"
+  say "   ${C}agent-hopper${N}             ${DIM}# start talking to it${N}"
+else
+  say "   ${C}$BIN_DIR/agent-hopper configure${N}"
+fi
+echo
