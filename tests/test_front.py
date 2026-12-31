@@ -9,6 +9,7 @@ import threading
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_hopper import config, front, impact, orchestrator
 from agent_hopper.pair import Pair, PairStore
@@ -72,6 +73,37 @@ class FrontTests(unittest.TestCase):
         self.assertEqual(store.turns()[-1]["user"], "hız profilini incele")
         self.assertEqual(store.load_state()["a"]["session"], "s-front")  # the lead's own session
         self.assertEqual(len(list((self.workdir / front.INBOX).glob("*.json"))), 1)
+
+    def test_the_clis_own_notices_stay_in_the_turn_under_way(self):
+        self.prompt("hız profilini incele")
+        for notice in ('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>',
+                       '<agent-message from="a9d6">\n[Subagent hand-back] The text below is the final report\n'
+                       '</agent-message>'):
+            self.assertEqual(self.prompt(notice), {})
+        store = PairStore(self.workdir)
+        self.assertEqual([t["user"] for t in store.turns()], ["hız profilini incele"])
+        self.assertEqual(len(list((self.workdir / front.INBOX).glob("*.json"))), 1)  # the partner got one message
+        self.prompt('<pasted_content id="d1">\nkendi yapıştırdığım metin\n</pasted_content>')  # the user's own
+        self.assertEqual(len(store.turns()), 2)
+
+    def test_a_notice_does_not_reset_what_the_checks_compare_with(self):
+        with mock.patch.object(front.checks_mod, "head", side_effect=["base-1", "base-2"]):
+            self.prompt("x")
+            self.prompt("<task-notification>\n<status>completed</status>\n</task-notification>")
+        self.assertEqual(front._load_checks(self.hook_pair())["base"], "base-1")
+
+    def test_auto_a_notice_leaves_the_partners_research_alone(self):
+        self.cfg.roles["lead"].partner_when = "auto"
+        b = FakeProvider("b", [answer("Partner view.")])
+        desk = front.Desk(self.cfg, self.opts, "a")
+        desk.providers["b"] = desk.pair.providers["b"] = b
+        self.prompt("yeni bir araştırma")
+        ok, _ = desk.t_start({"message": "yeni bir araştırma"}, lambda text: None)
+        self.assertTrue(ok)
+        self.prompt('<agent-message from="x">\n[Subagent hand-back] report\n</agent-message>')
+        ok, text = desk.t_proposal({}, lambda text: None)
+        self.assertTrue(ok, text)
+        self.assertIn("Partner view.", text)
 
     def test_solo_stays_with_the_lead(self):
         out = self.prompt("solo: sadece sen bak")
