@@ -228,23 +228,39 @@ class GuidedSetupTests(unittest.TestCase):
         return cfg, said
 
     def test_enter_everywhere_gives_a_pair_of_the_two_subscriptions(self):
-        cfg, _ = self.run_guided([""] * 12)
+        cfg, said = self.run_guided([""] * 5)  # setup, lead, partner, tests, details: no
         lead = cfg.roles["lead"]
         self.assertEqual(list(cfg.roles), ["lead"])
         self.assertEqual(lead.primary, AgentSpec("alpha", "big", "high"))
         self.assertEqual(lead.partner, AgentSpec("beta", "big", "high"))
-        self.assertEqual((lead.access, lead.critic_rounds, lead.fallbacks, lead.critic),
-                         ("workspace-write", 2, [], None))
+        self.assertEqual((lead.access, lead.critic_rounds, lead.fallbacks, lead.critic, lead.partner_when),
+                         ("workspace-write", 2, [], None, "auto"))
         self.assertFalse([i for i in validate(cfg, PROVIDERS) if i.level == "error"])
         self.assertEqual(config.parse(tomllib.loads(config.render(cfg))).roles["lead"], lead)
+        self.assertFalse(any("which model" in line for line in said))  # the details were not asked
+
+    def test_only_the_basics_are_asked_unless_you_want_the_details(self):
+        prompts = []
+
+        def ask(prompt, default):
+            prompts.append(prompt)
+            return default
+        wizard.guided(PROVIDERS, ask, lambda text: None)
+        self.assertEqual(len(prompts), 5)
+        self.assertIn("details", prompts[-1])
+        self.assertTrue(prompts[-1].endswith("(y/n)"))
 
     def test_numbers_names_and_a_model_the_list_does_not_know(self):
         cfg, said = self.run_guided([
             "1",                 # pair
-            "2", "my-model", "",  # lead: beta, its own model name, effort default
-            "alpha", "9", "1", "low",  # partner: alpha, 9 is out of range so asked again, big, low
+            "2",                 # lead: beta
+            "alpha",             # partner: alpha
+            "none",              # no tests
+            "y",                 # the details
+            "my-model", "",      # lead: its own model name, effort default
+            "9", "1", "low",     # partner: 9 is out of range so asked again, big, low
             "", "",              # no fallbacks
-            "2",                 # the partner joins when the lead decides
+            "2",                 # every message goes to both
             "3",                 # full access
             "x", "5",            # rounds: asked again
         ])
@@ -252,8 +268,13 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertEqual(lead.primary, AgentSpec("beta", "my-model", "high"))
         self.assertEqual(lead.partner, AgentSpec("alpha", "big", "low"))
         self.assertEqual((lead.access, lead.critic_rounds), ("full", 5))
-        self.assertEqual(lead.partner_when, "auto")
+        self.assertEqual(lead.partner_when, "always")
         self.assertIn("  pick a number from 1 to 2", said)
+
+    def test_the_recommended_choice_is_the_default(self):
+        cfg, said = self.run_guided(["", "", "", "", "y"])
+        self.assertEqual(cfg.roles["lead"].partner_when, "auto")
+        self.assertTrue(any(line.startswith("  *1. auto  - ") and line.endswith("(recommended)") for line in said))
 
     def test_with_claude_auto_access_and_a_turn_limit_are_suggested(self):
         class ClaudeLike(FakeProvider):
@@ -263,8 +284,11 @@ class GuidedSetupTests(unittest.TestCase):
         said = []
         cfg = wizard.guided(providers, lambda prompt, default: default, said.append)
         lead = cfg.roles["lead"]
-        self.assertEqual((lead.access, lead.max_turns, lead.partner_when), ("auto", 200, "always"))
-        self.assertTrue(any("auto  - recommended" in line for line in said))
+        self.assertEqual((lead.access, lead.max_turns, lead.partner_when), ("auto", 200, "auto"))
+        detailed = wizard.guided(providers, lambda prompt, default: "y" if "details" in prompt else default,
+                                 said.append)
+        self.assertEqual((detailed.roles["lead"].access, detailed.roles["lead"].max_turns), ("auto", 200))
+        self.assertTrue(any(line.startswith("  *4. auto  - ") and line.endswith("(recommended)") for line in said))
         kept = wizard.guided(providers, lambda prompt, default: default, said.append, current=cfg)
         self.assertEqual((kept.roles["lead"].access, kept.roles["lead"].max_turns), ("auto", 200))
         old = config.parse(tomllib.loads(config.render(cfg).replace('access = "auto"', 'access = "full"')
@@ -273,11 +297,11 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertEqual((kept.roles["lead"].access, kept.roles["lead"].max_turns), ("full", None))  # as it was
 
     def test_checks_are_asked_with_what_the_project_suggests(self):
-        feed = iter([""] * 13)
+        feed = iter([""] * 5)
         cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, lambda text: None,
                             suggest_checks=["python3 -m pytest -q", "ruff check ."])
         self.assertEqual(cfg.roles["lead"].checks, ["python3 -m pytest -q", "ruff check ."])
-        feed = iter([""] * 12 + ["make test; a | b", "none"])
+        feed = iter(["", "", "", "make test; a | b", "none", ""])
         said = []
         cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append,
                             suggest_checks=["pytest"])
@@ -290,16 +314,18 @@ class GuidedSetupTests(unittest.TestCase):
             roles={"lead": config.RoleConfig("lead", AgentSpec("beta", "small", "low"), critic_rounds=3,
                                              access="full", partner=AgentSpec("alpha", "small", "medium"))},
             handover=config.HandoverRules(wrap_up_remaining=0.2, switch_remaining=0.1)))))
-        cfg, _ = self.run_guided([""] * 12, current)
-        lead = cfg.roles["lead"]
-        self.assertEqual(lead.primary, AgentSpec("beta", "small", "low"))
-        self.assertEqual(lead.partner, AgentSpec("alpha", "small", "medium"))
-        self.assertEqual((lead.access, lead.critic_rounds, cfg.handover.wrap_up_remaining), ("full", 3, 0.2))
+        for details in ("n", "y"):
+            cfg, _ = self.run_guided(["", "", "", "", details] + [""] * 12, current)
+            lead = cfg.roles["lead"]
+            self.assertEqual(lead.primary, AgentSpec("beta", "small", "low"))
+            self.assertEqual(lead.partner, AgentSpec("alpha", "small", "medium"))
+            self.assertEqual((lead.access, lead.critic_rounds, cfg.handover.wrap_up_remaining, lead.partner_when),
+                             ("full", 3, 0.2, "always"))
 
     def test_fallbacks_for_both_members_list_other_subscriptions_first(self):
         cfg, said = self.run_guided([
-            "", "", "", "",           # pair; lead alpha big high
-            "", "", "",               # partner beta big high
+            "", "", "", "", "y",      # pair; lead alpha; partner beta; no tests; the details
+            "", "", "", "",           # models and efforts
             "choose", "", "", "", "n",  # lead fallback: beta comes first (alpha is the lead), big, high, no more
             "none",                   # partner: no fallback
             "", "", "",               # when the partner joins, access, rounds
@@ -315,15 +341,17 @@ class GuidedSetupTests(unittest.TestCase):
             roles={"lead": config.RoleConfig("lead", AgentSpec("alpha", "big", "high"),
                                              [AgentSpec("beta", "small", "low")], partner=AgentSpec("beta", "big"),
                                              partner_fallbacks=[AgentSpec("alpha", "small", "low")])})
-        cfg, said = self.run_guided([""] * 12, current)
+        cfg, _ = self.run_guided([""] * 5, current)
         self.assertEqual(cfg.roles["lead"].fallbacks, [AgentSpec("beta", "small", "low")])
         self.assertEqual(cfg.roles["lead"].partner_fallbacks, [AgentSpec("alpha", "small", "low")])
+        cfg, said = self.run_guided(["", "", "", "", "y"] + [""] * 12, current)
+        self.assertEqual(cfg.roles["lead"].fallbacks, [AgentSpec("beta", "small", "low")])
         self.assertTrue(any(line.startswith("  *1. keep  - as now: ") for line in said))
 
     def test_quota_is_shown_and_an_unusable_subscription_is_not_the_default(self):
         quota = {"alpha": QuotaReport("alpha", blocked=True, note="no plan"),
                  "beta": QuotaReport("beta", windows=[QuotaWindow("five_hour", "5h", 0.25)])}
-        feed = iter([""] * 13)
+        feed = iter([""] * 5)
         said = []
         cfg = wizard.guided(PROVIDERS, lambda prompt, default: next(feed) or default, said.append, None, quota)
         self.assertEqual(cfg.roles["lead"].primary.provider, "beta")  # alpha has no plan
@@ -331,18 +359,40 @@ class GuidedSetupTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("  *2. beta  - Beta  [25% of quota used]") for line in said))
         self.assertEqual(cfg.roles["lead"].partner.provider, "beta")  # alpha cannot be the partner either
 
+    def test_a_terminal_gets_menus(self):
+        class Menus:
+            def __init__(self):
+                self.menus, self.confirms = [], []
+
+            def __call__(self, prompt, default):
+                return default
+
+            def menu(self, question, options, default, free_text=False):
+                self.menus.append((question, default))
+                return default
+
+            def confirm(self, question, default):
+                self.confirms.append((question, default))
+                return default
+        ask, said = Menus(), []
+        cfg = wizard.guided(PROVIDERS, ask, said.append)
+        self.assertEqual(len(ask.menus), 3)  # setup, lead, partner
+        self.assertEqual(ask.confirms[-1][1], False)  # the details: no, unless you say so
+        self.assertFalse(any(line.startswith("  *") for line in said))  # no numbered lists
+        self.assertEqual(cfg.roles["lead"].partner.provider, "beta")
+
     def test_configure_asks_before_replacing_a_file_and_keeps_a_backup(self):
         with tempfile.TemporaryDirectory() as d:
             target = Path(d) / "agent-hopper.toml"
             target.write_text(GOOD, encoding="utf-8")
             args = cli.build_parser().parse_args(["configure", "--path", str(target)])
             with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
-                    mock.patch("builtins.input", side_effect=[""] * 13 + ["n"]), \
+                    mock.patch("builtins.input", side_effect=[""] * 5 + ["n"]), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(args.func(args), 1)
             self.assertEqual(target.read_text(encoding="utf-8"), GOOD)
             with mock.patch.object(cli, "_installed_providers", return_value=PROVIDERS), \
-                    mock.patch("builtins.input", side_effect=[""] * 14), \
+                    mock.patch("builtins.input", side_effect=[""] * 6), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(args.func(args), 0)
             self.assertEqual((Path(d) / "agent-hopper.toml.bak").read_text(encoding="utf-8"), GOOD)
@@ -368,6 +418,8 @@ class WizardTests(unittest.TestCase):
     def test_interactive_with_scripted_answers(self):
         answers = iter([
             "alpha,beta",            # providers
+            "alpha",                 # alpha leads
+            "y",                     # the details
             # receptionist
             "", "2", "", "",         # provider, model #2 (small), effort default, suggested fallbacks
             # lead
@@ -393,6 +445,12 @@ class WizardTests(unittest.TestCase):
         self.assertEqual(cfg.roles["mid"].primary.effort, "medium")
         self.assertEqual(cfg.handover.wrap_up_remaining, 0.10)
         self.assertEqual((cfg.roles["simple"].access, cfg.roles["lead"].access), ("full", None))
+
+
+    def test_a_team_without_the_details_is_the_default_one(self):
+        answers = iter(["", "beta", ""])  # both subscriptions, beta leads, no details
+        cfg = wizard.interactive(PROVIDERS, lambda prompt, default: next(answers) or default, lambda s: None)
+        self.assertEqual(cfg.roles, wizard.default_config(PROVIDERS, lead="beta").roles)
 
 
 class CodexModelTests(unittest.TestCase):

@@ -23,7 +23,9 @@ Linux or macOS. No Python, no `sudo`, no API keys.
 curl -fsSL https://raw.githubusercontent.com/ersankavaf/agent-hopper/main/install.sh | sh
 ```
 
-Then, in your project folder, pick your team (Enter accepts the suggestions):
+Then, in your project folder, pick your team. It asks a few questions, with the arrow keys
+(Enter takes the suggestion), and offers to install Claude Code or Codex if one is missing. The
+details (models, fallbacks, access, limits) get the suggested settings unless you ask to set them:
 
 ```bash
 agent-hopper configure
@@ -197,8 +199,11 @@ comes from: the agent makers' own guides, such as
   detached and registered with `agent-hopper jobs add`; the next message tells the agents it ended,
   and `agent-hopper jobs wait --review` has them read the results as soon as it does.
 - 🔍 **Reviews by your standard.** Reviewers get the diff from git and your `REVIEW.md`: evidence
-  with `file:line`, no style nits. No `REVIEW.md`? agent-hopper offers to draft one from your
-  project's files, once.
+  with `file:line`, no style nits.
+- 📝 **Notes for agents that grow with the project.** A new, empty project is not asked for an
+  `AGENTS.md` or `REVIEW.md`: the lead writes them once there is working code, and keeps them true
+  as the project changes. A project with code but without them gets the lead's offer to write them
+  from the code, once.
 - 🛡️ **What cannot be undone is refused.** Force pushes, `reset --hard`, `git clean`, merges and
   reading `.env` or your CLIs' sign-ins are denied in every Claude Code session, even with full
   access; the other CLIs keep to their own sandbox.
@@ -208,8 +213,9 @@ comes from: the agent makers' own guides, such as
   says what to fix.
 - ⚙️ **Sensible defaults in `configure`.** Claude Code roles get `access = "auto"` (its own default:
   each risky command is checked first) and a turn limit for unattended runs; Codex keeps its
-  default sandbox; `partner_when = "auto"` is marked as recommended, so the second model thinks
-  along on complex work rather than on every message. Your existing settings are kept.
+  default sandbox; `partner_when = "auto"`, so the second model thinks along on complex work rather
+  than on every message. The recommended choice is always the one already selected, and your
+  existing settings are kept.
 
 ## 🧩 Works with
 

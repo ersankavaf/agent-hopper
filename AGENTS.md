@@ -41,6 +41,7 @@ src/agent_hopper/
   cli.py            argparse entry point; every subcommand is a cmd_* function
   config.py         agent-hopper.toml: parse, validate, render (render round-trips through parse)
   wizard.py         `agent-hopper configure`: the setup questions
+  terminal.py       arrow-key menus for those questions in a terminal
   providers/base.py the provider plugin contract; providers/*.py implement it
   registry.py       finds providers through the `agent_hopper.providers` entry point group
   run.py            provider-neutral request, events and result of one headless run
@@ -49,7 +50,7 @@ src/agent_hopper/
   orchestrator.py   runs one configured role (handover + optional critic)
   review.py         actor-critic loop
   checks.py         runs the project's own checks (tests, linters) after a role's work; git changes for reviewers
-  standards.py      the project's review standard (REVIEW.md): given to reviewers, drafted when missing
+  standards.py      REVIEW.md for reviewers; what the lead is told about writing and keeping AGENTS.md/REVIEW.md
   worktree.py       subtasks in a git worktree of their own, and how many run at once
   longjobs.py       long jobs (training, cluster runs) agents start detached: `agent-hopper jobs`
   doctor.py         `agent-hopper doctor`: how a project is set up for agents
@@ -102,6 +103,11 @@ packaging/          build.py: the prebuilt executable; install.sh (repo root) in
 - **Prompts to agents are in English**, and ask them to answer in the user's language (quote the
   user's message so they can see it).
 - **Keep user-facing strings plain**: say what happened and what to do next.
+- **Setup questions: few, with the recommended answer as the default.** `configure` asks only what
+  everyone has to decide (the setup, the subscriptions, the test command). A new setting gets a
+  good default and, if it must be asked at all, goes behind the details question
+  (`wizard.DETAILS`). Choices go through `wizard.choose` / `wizard.confirm`, which show arrow-key
+  menus in a terminal.
 
 ## Code style
 

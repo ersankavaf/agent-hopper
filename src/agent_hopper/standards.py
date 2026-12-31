@@ -11,6 +11,12 @@ project without one is offered a draft once: built from the project's own
 files (the setup's checks, CI, the languages and the risky folders it has),
 with no model run, shown before anything is written. A "no" is remembered in
 .agent-hopper/prefs.json.
+
+The lead keeps the project's notes for agents with the code (`docs_note`): a
+new project gets none (there is nothing to say yet) and the lead writes
+AGENTS.md and REVIEW.md once there is working code; a project with code but
+without them gets the lead's offer to write them, once; and the lead keeps
+the ones that exist true as the project changes.
 """
 
 from __future__ import annotations
@@ -157,12 +163,7 @@ def declined(workdir: Path, what: str = "review_md") -> bool:
 
 
 def remember_no(workdir: Path, what: str = "review_md") -> None:
-    path = Path(workdir) / PREFS
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({**_prefs(workdir), what: "declined"}, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+    _set_pref(workdir, what, "declined")
 
 
 def write(workdir: Path, text: str) -> Path:
@@ -191,3 +192,78 @@ def offer(workdir: Path, cfg: Config | None, ask: Callable[[str, str], str], say
     remember_no(workdir)
     say("Left as it is; agent-hopper will not ask again here.")
     return False
+
+
+# ----------------------------------------------------------- notes for agents
+
+CODE_SUFFIXES = {".py", ".ipynb", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".go", ".rs", ".java", ".kt", ".kts",
+                 ".scala", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".m", ".lua", ".r",
+                 ".jl", ".dart", ".ex", ".exs", ".sh", ".sql", ".vue", ".svelte", ".zig", ".hs", ".ml"}
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", ".agent-hopper", "dist", "build", "__pycache__", "target",
+             ".idea", ".vscode"}
+CODE_ENOUGH = 3  # source files: fewer is a project that has barely started
+
+
+def has_code(workdir: Path, enough: int = CODE_ENOUGH) -> bool:
+    """Whether the project has some code yet (a few source files, three
+    folders deep at most), as opposed to a new, nearly empty one."""
+    root, found = Path(workdir), 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        if len(Path(dirpath).relative_to(root).parts) >= 3:
+            dirnames[:] = []
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
+        found += sum(1 for f in filenames if Path(f).suffix.lower() in CODE_SUFFIXES)
+        if found >= enough:
+            return True
+    return False
+
+
+ABOUT = {"AGENTS.md": "how to set up, build, run and test the project, its layout, conventions and rules; short, "
+                      "for agents (Codex reads it, and Claude Code through a CLAUDE.md with the one line @AGENTS.md)",
+         "REVIEW.md": "what counts as a problem in a review of this project, what evidence a finding needs, what "
+                      "to skip (agent-hopper gives it to every reviewer)"}
+NEW_PROJECT = ("This project has little or no code yet, so it has no {missing}, and that is right: there is "
+               "nothing to put in them yet. Write them with the code instead: once there is working code with a way "
+               "to run and test it, add {missing} in the same change ({about}), and tell the user in one line. "
+               "From then on keep them true as the project grows, and add tests with new code.")
+OFFER = ("This project has code but no {missing}. At the end of your first reply in this session, offer the user "
+         "once, in one line, to write {them} from what you learn of the code ({about}). Write {them} only if the "
+         "user says yes.")
+KEEP = ("Keep {present} true as the project changes: when a change alters how the project is built, run or "
+        "tested, its conventions, or what reviewers should look for, update {it} in the same change, briefly and in "
+        "the style already there.")
+
+
+def _agents_md(root: Path) -> bool:
+    return (root / "AGENTS.md").is_file()
+
+
+def docs_note(workdir: Path, *, remember: bool = True) -> str:
+    """What the lead is told about AGENTS.md and REVIEW.md in this project.
+    The offer to write missing ones is made in one session only: `remember`
+    notes in prefs.json that it was made."""
+    root = Path(workdir)
+    present = [n for n, ok in (("AGENTS.md", _agents_md(root)), ("REVIEW.md", find(root) is not None)) if ok]
+    missing = [n for n in ("AGENTS.md", "REVIEW.md") if n not in present]
+    parts = []
+    if missing:
+        about = "; ".join(f"{n}: {ABOUT[n]}" for n in missing)
+        names = " and ".join(missing)
+        if not has_code(root):
+            parts.append(NEW_PROJECT.format(missing=names, about=about))
+        elif _prefs(root).get("docs_offered") != names:
+            parts.append(OFFER.format(missing=names, them="them" if len(missing) > 1 else "it", about=about))
+            if remember:
+                _set_pref(root, "docs_offered", names)
+    if present:
+        parts.append(KEEP.format(present=" and ".join(present), it="them" if len(present) > 1 else "it"))
+    return "\n\n".join(parts)
+
+
+def _set_pref(workdir: Path, key: str, value: str) -> None:
+    path = Path(workdir) / PREFS
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**_prefs(workdir), key: value}, indent=2), encoding="utf-8")
+    except OSError:
+        pass

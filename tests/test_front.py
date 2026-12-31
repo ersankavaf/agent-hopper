@@ -335,6 +335,7 @@ class FrontTests(unittest.TestCase):
         self.assertIn("automatically", text)
         self.assertIn("while you were away", text)
         self.assertIn("partner_start", front.instructions(pair, pair.a, hooks=False))
+        self.assertIn("little or no code yet", text)  # an empty project: AGENTS.md comes with the code
 
     def test_hook_scripts(self):
         hooks = front.write_hooks(self.workdir, self.workdir / "agent-hopper.toml", "a")

@@ -8,6 +8,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_hopper import checks, cli, config, standards
 
@@ -97,3 +98,57 @@ class SuggestedTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InstallOfferTests(unittest.TestCase):
+    """configure offers to install Claude Code or Codex when one is missing."""
+
+    def run_offer(self, answer: bool, installed_after: bool, which=lambda name: f"/bin/{name}"):
+        from agent_hopper import cli, registry
+        from agent_hopper.providers.claude import ClaudeProvider
+
+        ran, said = [], []
+        present = {"done": False}
+
+        def fake_which(name):
+            if name == "claude":
+                return "/bin/claude" if present["done"] else None
+            return which(name)
+
+        def run(cmd):
+            ran.append(cmd)
+            present["done"] = installed_after
+            return 0
+
+        class Ask:
+            def __call__(self, prompt, default):
+                return default
+
+            def confirm(self, question, default):
+                said.append(question)
+                return answer
+        with mock.patch.object(registry, "available", return_value={"claude": ClaudeProvider}), \
+                mock.patch.object(cli.shutil, "which", side_effect=fake_which), \
+                mock.patch("agent_hopper.providers.base.shutil.which", side_effect=fake_which), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            done = cli.offer_installs(Ask(), said.append, run)
+        return done, ran, said
+
+    def test_yes_installs_it_with_the_official_installer(self):
+        done, ran, said = self.run_offer(True, True)
+        self.assertEqual(done, ["claude"])
+        self.assertEqual(ran, [("bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash")])
+        self.assertIn("Claude Code is not installed", said[0])
+
+    def test_no_installs_nothing(self):
+        done, ran, _ = self.run_offer(False, True)
+        self.assertEqual((done, ran), ([], []))
+
+    def test_a_failed_install_is_said(self):
+        done, ran, _ = self.run_offer(True, False)
+        self.assertEqual(done, [])
+        self.assertEqual(len(ran), 1)
+
+    def test_without_curl_npm_is_used(self):
+        _, ran, _ = self.run_offer(True, True, which=lambda name: "/bin/npm" if name == "npm" else None)
+        self.assertEqual(ran, [("npm", "install", "-g", "@anthropic-ai/claude-code")])

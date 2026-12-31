@@ -9,6 +9,21 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.4
+
+- `configure` asks with menus you move through with the arrow keys (or j/k, or a number), in color;
+  Enter takes the selected one. Without a terminal it still reads numbers.
+- `configure` asks only what it needs: the setup, the two subscriptions and the test command. The
+  rest (models, effort, fallbacks, access, review rounds, step limit) gets the suggested settings,
+  or the ones in your file, unless you say yes to setting the details yourself.
+- The suggested choice is the default everywhere: "should the lead decide when to bring in its
+  partner?" now starts on `auto` (the recommended one), not `always`.
+- When Claude Code or Codex is not installed, `configure` offers to install it (Claude Code's own
+  installer, or npm; Codex with Homebrew or npm), after showing the command.
+- AGENTS.md and REVIEW.md: a new, empty project is no longer offered a REVIEW.md draft. The lead
+  writes AGENTS.md and REVIEW.md once there is working code and keeps them true as the project
+  changes; in a project with code but without them, it offers to write them, once.
+
 ## 0.4.3
 
 - Several sessions with a pair in one project. A new `agent-hopper` starts a new session and no
