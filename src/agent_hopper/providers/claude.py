@@ -172,6 +172,11 @@ class ClaudeProvider(Provider):
     can_resume_interactive = True
 
     supports_lead_cli = True
+    install_commands = (  # the official installer first, as the Claude Code docs advise; then npm
+        (("bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash"), "curl"),
+        (("npm", "install", "-g", "@anthropic-ai/claude-code"), "npm"),
+    )
+    sign_in_hint = "run claude once and sign in with your Claude subscription"
     supports_guard = True
 
     def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None,

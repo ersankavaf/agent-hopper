@@ -136,6 +136,13 @@ class Provider(ABC):
     # lead's own CLI.
     supports_lead_cli = False
 
+    #: Ways to install the CLI, best first: (the command, the program it needs
+    #: on PATH). `agent-hopper configure` offers the first that can run when the
+    #: CLI is missing. Empty: it is not offered.
+    install_commands: ClassVar[tuple[tuple[tuple[str, ...], str], ...]] = ()
+    #: What to run once after installing it, to sign in.
+    sign_in_hint: ClassVar[str] = ""
+
     def count_tokens(self, usage: dict) -> dict[str, int]:
         """RunResult.usage as {"input": read anew, "cached": read from the
         cache, "output": written}. Empty when the CLI does not say."""

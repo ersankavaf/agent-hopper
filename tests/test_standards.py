@@ -161,3 +161,46 @@ class LessonsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DocsNoteTests(unittest.TestCase):
+    """What the lead is told about AGENTS.md and REVIEW.md."""
+
+    def test_a_new_project_gets_them_written_with_the_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "README.md").write_text("idea\n")
+            (Path(d) / "main.py").write_text("print(1)\n")
+            self.assertFalse(standards.has_code(Path(d)))
+            note = standards.docs_note(Path(d))
+            self.assertIn("little or no code yet", note)
+            self.assertIn("AGENTS.md and REVIEW.md", note)
+            self.assertEqual(standards.docs_note(Path(d)), note)  # every session, until they exist
+
+    def test_a_project_with_code_gets_the_offer_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("a.py", "b.py", "src/c.py"):
+                (Path(d) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(d) / name).write_text("x = 1\n")
+            (Path(d) / "REVIEW.md").write_text("# rules\n")
+            self.assertTrue(standards.has_code(Path(d)))
+            first = standards.docs_note(Path(d))
+            self.assertIn("has code but no AGENTS.md", first)
+            self.assertIn("offer the user once", first)
+            self.assertIn("Keep REVIEW.md true", first)
+            later = standards.docs_note(Path(d))
+            self.assertNotIn("offer", later)
+            self.assertIn("Keep REVIEW.md true", later)
+
+    def test_both_there_are_kept_true(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "AGENTS.md").write_text("# agents\n")
+            (Path(d) / "REVIEW.md").write_text("# rules\n")
+            self.assertEqual(standards.docs_note(Path(d)), standards.KEEP.format(present="AGENTS.md and REVIEW.md",
+                                                                                 it="them"))
+
+    def test_folders_that_are_not_the_project_do_not_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            for i in range(5):
+                (Path(d) / "node_modules" / f"m{i}.js").parent.mkdir(parents=True, exist_ok=True)
+                (Path(d) / "node_modules" / f"m{i}.js").write_text("1\n")
+            self.assertFalse(standards.has_code(Path(d)))

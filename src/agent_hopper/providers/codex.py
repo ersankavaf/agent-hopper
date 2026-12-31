@@ -310,6 +310,11 @@ class CodexProvider(Provider):
     can_resume_interactive = True
 
     supports_lead_cli = True
+    install_commands = (
+        (("brew", "install", "--cask", "codex"), "brew"),
+        (("npm", "install", "-g", "@openai/codex"), "npm"),
+    )
+    sign_in_hint = "run codex login and sign in with your ChatGPT subscription"
 
     def interactive_command(self, *, instructions, mcp_servers, model=None, effort=None, status=None,
                             resume=None, session_id=None, access=None, hooks=None):

@@ -254,6 +254,9 @@ def instructions(pair: Pair, front: Member, *, hooks: bool, catch_up: str = "") 
         text += "\n\n" + longjobs.instructions()
     if delegate_mod.delegate_roles(pair.cfg, pair.role):  # the role also hands subtasks on
         text += "\n\n" + delegate_mod.delegator_instructions(pair.cfg, pair.role)
+    from . import standards
+    if docs := standards.docs_note(pair.opts.workdir):
+        text += "\n\n# The project's notes for agents\n\n" + docs
     if catch_up:
         text += ("\n\n# What happened while you were away\n\nYou were out of quota for a while, and the user "
                  "worked with your partner. Check the current files before you rely on this.\n\n" + catch_up)

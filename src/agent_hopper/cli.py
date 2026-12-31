@@ -13,6 +13,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -323,9 +325,14 @@ def cmd_checks(args: argparse.Namespace) -> int:
 
 
 def offer_review_standard(cfg: config_mod.Config, workdir: Path) -> None:
-    """Once per project, in a terminal: offer a REVIEW.md when there is none."""
+    """Once per project, in a terminal: offer a REVIEW.md when there is none.
+    Not in a new project (nothing to put in it yet), and not where the one you
+    talk to is a pair: its lead offers to write it from the code itself."""
     from . import standards
+    front = cfg.front_role()
     if not (_has_reviewers(cfg) and sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    if (front in cfg.roles and cfg.roles[front].partner) or not standards.has_code(workdir):
         return
 
     def ask(prompt: str, default: str) -> str:
@@ -421,6 +428,46 @@ def _read_quota_for_setup(providers: dict) -> dict[str, QuotaReport | None]:
     return reports
 
 
+def offer_installs(ask, say=print, run=None) -> list[str]:
+    """Offer to install the main CLIs (those whose provider has
+    install_commands: Claude Code, Codex) that are missing. Returns the ones
+    installed. The user sees the command and says yes first."""
+    run = run or (lambda cmd: subprocess.run(list(cmd), check=False).returncode)
+    done = []
+    for name, cls in registry.available().items():
+        provider = cls()
+        if provider.is_installed() or not provider.install_commands:
+            continue
+        way = next((cmd for cmd, needs in provider.install_commands if shutil.which(needs)), None)
+        if way is None:
+            say(f"\n{provider.display_name} is not installed, and neither "
+                + " nor ".join(sorted({n for _, n in provider.install_commands})) + " is here to install it with.")
+            continue
+        shown = way[-1] if way[:2] == ("bash", "-c") else " ".join(way)
+        if not wizard.confirm(ask, say, f"\n{provider.display_name} is not installed. It is one of the two main agents "
+                                        f"agent-hopper works with. Install it now? ({shown})", True):
+            continue
+        if run(way) != 0 or not shutil.which(provider.executable or name):
+            display.warning(f"{provider.display_name} did not install; try it yourself: {shown}")
+            continue
+        display.success(f"{provider.display_name} is installed. Before you start agent-hopper: "
+                        f"{provider.sign_in_hint}.")
+        done.append(name)
+    return done
+
+
+def _setup_ask():
+    """The setup's ask: arrow-key menus in a terminal, plain lines elsewhere."""
+    from . import terminal
+    if terminal.available():
+        return terminal.TerminalAsk()
+
+    def ask(prompt: str, default: str) -> str:
+        answer = input(f"{prompt} [{default}]: " if default else f"{prompt}: ")
+        return answer if answer.strip() else default
+    return ask
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     target = Path(args.path) if args.path else (config_mod.USER_CONFIG if args.user else Path(config_mod.FILE_NAME))
     if target.exists() and args.defaults and not args.force:
@@ -433,12 +480,16 @@ def cmd_init(args: argparse.Namespace) -> int:
             display.notice(f"{target} exists: its settings are the defaults, and nothing is written until you say so")
         except config_mod.ConfigError as exc:
             display.notice(f"{target} exists but cannot be read ({exc}); starting from scratch")
+    ask = _setup_ask()
+    if not args.defaults and sys.stdin.isatty():
+        try:
+            offer_installs(ask)
+        except (EOFError, KeyboardInterrupt):
+            print(file=sys.stderr)
+            display.notice("aborted, nothing written")
+            return 130
     providers = _installed_providers()
     quota = None if args.defaults else _read_quota_for_setup(providers)
-
-    def ask(prompt: str, default: str) -> str:
-        answer = input(f"{prompt} [{default}]: " if default else f"{prompt}: ")
-        return answer if answer.strip() else default
 
     try:
         if args.defaults:
@@ -454,7 +505,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             _summary(cfg)
             _print_issues(issues)
             print()
-            if not wizard.yes(ask(f"Write this to {target}? (y/n)", "y")):
+            if not wizard.confirm(ask, print, f"Write this to {target}?", True):
                 display.notice("nothing written")
                 return 1
     except config_mod.ConfigError as exc:
@@ -474,8 +525,6 @@ def cmd_init(args: argparse.Namespace) -> int:
     display.success(f"wrote {target}")
     if args.defaults:
         _print_issues(issues)
-    if not args.defaults and not args.user:
-        offer_review_standard(cfg, target.resolve().parent)
     if "lead" in cfg.roles and cfg.roles["lead"].partner and "receptionist" not in cfg.roles:
         print("Start it in that folder with: agent-hopper   (agent-hopper -c continues the last session)")
     return 1 if any(i.level == "error" for i in issues) else 0
