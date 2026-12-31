@@ -9,6 +9,8 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.6
+
 - `agent-hopper --help` (and the new `agent-hopper help`) lists the commands by what you want to
   do, in color: starting and naming sessions (`--session NAME`, `-c`, `sessions`) come first, with
   `solo:` and `pair:` for use in a session. `agent-hopper help <command>` shows that command's
