@@ -9,6 +9,8 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.8
+
 - Fix: `agent-hopper stats` counted a Codex partner's tokens many times over. A resumed Codex
   session reports its totals so far, not the step's own, and each step's total was added up.
   agent-hopper now counts the difference to the last total it saw for that session.
