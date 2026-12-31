@@ -38,6 +38,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -56,6 +57,20 @@ from .run import McpServer
 
 SERVER_NAME = "agent_hopper_pair"
 TOOLS = ("partner_proposal", "partner_discuss", "partner_check", "partner_start", "partner_note", "quota")
+# Messages Claude Code itself puts in the conversation as if the user typed them: a background
+# command or task that ended, a subagent handing back its report. They belong to the turn that is
+# under way, not to a new one: a new turn would leave the partner researching the old message as
+# stale (the lead then restarts it on the notice) and reset what the checks compare against.
+# Only these tags: the user's own pasted text comes in tags too (<pasted_content>).
+NOTICE_TAGS = ("task-notification", "agent-message", "bash-notification", "background-task", "subagent-result")
+_NOTICE = re.compile(r"^\s*<(" + "|".join(NOTICE_TAGS) + r")[\s>]")
+
+
+def is_notice(prompt: str) -> bool:
+    """Whether a prompt is the CLI's own notice, not something the user wrote."""
+    return bool(_NOTICE.match(prompt))
+
+
 SOLO_PREFIX = "solo:"
 PAIR_PREFIX = "pair:"
 CHECK_BUDGET = 540.0  # seconds for all checks in the Stop hook; both CLIs stop a hook after 600
@@ -275,6 +290,11 @@ def on_prompt(pair: Pair, front_key: str, payload: dict[str, Any]) -> dict[str, 
     hand the message to the partner (the MCP server picks it up)."""
     front = pair.member(front_key)
     prompt = str(payload.get("prompt") or "").strip()
+    if is_notice(prompt):  # part of the turn under way: no new turn, nothing for the partner
+        store = longjobs.Store(pair.opts.workdir)
+        ended = store.untold()
+        store.mark_told(ended)
+        return _context(longjobs.ended_note(pair.opts.workdir, ended)) if ended else {}
     solo = prompt.lower().startswith(SOLO_PREFIX)
     auto = pair.lead.partner_when == "auto" and not prompt.lower().startswith(PAIR_PREFIX)
     n = pair.store.new_turn({"user": prompt, "answer": "", "front": front.name, "solo": solo,

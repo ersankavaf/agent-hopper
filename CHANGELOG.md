@@ -9,6 +9,12 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+- Fix: a subagent's report or a background task's notice (which Claude Code puts in the
+  conversation as if you typed it) no longer starts a new turn of the pair. It made the partner's
+  research on your message look stale, so the lead started the partner again, on the report
+  itself, and it reset what the checks compare the work with. Such notices now stay in the turn
+  under way.
+
 ## 0.4.6
 
 - `agent-hopper --help` (and the new `agent-hopper help`) lists the commands by what you want to
