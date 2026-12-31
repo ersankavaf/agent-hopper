@@ -816,6 +816,59 @@ def _add_init_parser(sub, name: str, helptext: str) -> None:
     i.set_defaults(func=cmd_init)
 
 
+HELP = (  # (heading icon, heading, [(command, what it does)]); "" in a command: a note line
+    ("start", "Start", [
+        ("agent-hopper", "talk to your team in the lead's own CLI (Claude Code, Codex): a new session"),
+        ("agent-hopper --session NAME", "start a session called NAME, or go back to it"),
+        ("agent-hopper -c", "go back to a session here (you pick one when there are several)"),
+        ("agent-hopper sessions", "list this project's sessions; sessions forget NAME drops one"),
+        ("agent-hopper chat", "the same team in agent-hopper's own simple chat"),
+    ]),
+    ("info", "In a session", [
+        ("solo: <message>", "for the lead alone; its partner does not think along"),
+        ("pair: <message>", "the two models think it through together"),
+    ]),
+    ("config", "Set up", [
+        ("agent-hopper configure", "pick your team by answering a few questions (also: init)"),
+        ("agent-hopper checks add \"CMD\"", "a test command agent-hopper runs after the agents' work"),
+        ("agent-hopper doctor", "how this project is set up for agents, and what to fix"),
+        ("agent-hopper config check", "check the setup file"),
+        ("agent-hopper review-guide", "draft a REVIEW.md for this project"),
+        ("agent-hopper providers", "the AI CLIs agent-hopper can use"),
+    ]),
+    ("shell", "Work", [
+        ("agent-hopper run \"TASK\"", "one task, without a conversation; you watch what it does"),
+        ("agent-hopper jobs", "long jobs the agents started (training, evaluations); jobs wait --review"),
+    ]),
+    ("quota", "Watch", [
+        ("agent-hopper quota", "quota left on each subscription, live"),
+        ("agent-hopper stats", "what the partner or critic changed about the work"),
+    ]),
+)
+
+
+def top_help(stream=None) -> str:
+    """`agent-hopper --help` (and `agent-hopper help`): the commands by what you
+    want to do, with color on a terminal."""
+    out = stream or sys.stdout
+    s = lambda text, *codes: display.style(text, *codes, stream=out)  # noqa: E731
+    width = max(len(cmd) for _, _, rows in HELP for cmd, _ in rows) + 3
+    lines = ["", f"{display.icon('brand', out)} " + s("agent-hopper", display.MAGENTA, display.BOLD)
+             + s(f" {__version__}", display.GRAY) + "  one team of AI agents across the subscriptions you already have",
+             ""]
+    for icon, heading, rows in HELP:
+        lines.append(f"{display.icon(icon, out)} " + s(heading, display.BOLD))
+        for cmd, what in rows:
+            lines.append("   " + display.pad(s(cmd, display.CYAN), width) + s(what, display.GRAY))
+        lines.append("")
+    lines += [s("Options", display.BOLD) + s("  (before the command)", display.GRAY),
+              "   " + display.pad(s("--config PATH", display.CYAN), width) + s("use this setup file", display.GRAY),
+              "   " + display.pad(s("--version", display.CYAN), width) + s("print the version", display.GRAY),
+              "",
+              s("More about a command: ", display.GRAY) + s("agent-hopper <command> --help", display.CYAN), ""]
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-hopper", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1401,6 +1454,12 @@ def cmd_statusline(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["help"]:  # agent-hopper help [command]
+        argv = [*argv[1:2], "--help"] if len(argv) > 1 else ["--help"]
+    if argv in (["-h"], ["--help"]):
+        print(top_help())
+        return 0
     args = build_parser().parse_args(argv)
     if args.command is None:  # plain `agent-hopper`: the receptionist in its own CLI
         return cmd_reception(args)

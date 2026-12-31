@@ -444,6 +444,7 @@ acceptance = "eval/acceptance"       # your tests: agents make them pass, never 
 <summary><b>All commands</b></summary>
 
 ```bash
+agent-hopper help               # these commands, grouped; agent-hopper help <command> for its options
 agent-hopper configure          # set up this folder by answering questions (also: init)
 agent-hopper configure --defaults  # no questions: recommended settings
 agent-hopper config show        # summary of the setup

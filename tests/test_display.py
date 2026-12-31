@@ -87,3 +87,30 @@ class DisplayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TopHelpTests(unittest.TestCase):
+    def run_main(self, *argv):
+        import contextlib
+
+        from agent_hopper import cli
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = cli.main(list(argv))
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue()
+
+    def test_help_shows_the_commands_by_what_you_want_to_do(self):
+        for argv in (["--help"], ["-h"], ["help"]):
+            code, text = self.run_main(*argv)
+            self.assertEqual(code, 0)
+            self.assertIn("agent-hopper --session NAME", text)
+            self.assertIn("Start", text)
+            self.assertNotIn("\033[", text)  # no color when it is not a terminal
+
+    def test_help_for_a_command(self):
+        code, text = self.run_main("help", "sessions")
+        self.assertEqual(code, 0)
+        self.assertIn("usage: agent-hopper sessions", text)
