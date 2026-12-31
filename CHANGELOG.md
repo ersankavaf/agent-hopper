@@ -9,6 +9,8 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.4
+
 - `configure` asks with menus you move through with the arrow keys (or j/k, or a number), in color;
   Enter takes the selected one. Without a terminal it still reads numbers.
 - `configure` asks only what it needs: the setup, the two subscriptions and the test command. The
