@@ -9,6 +9,8 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.7
+
 - Fix: a subagent's report or a background task's notice (which Claude Code puts in the
   conversation as if you typed it) no longer starts a new turn of the pair. It made the partner's
   research on your message look stale, so the lead started the partner again, on the report
