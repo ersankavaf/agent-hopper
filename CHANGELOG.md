@@ -9,6 +9,8 @@ no longer be read, and the release notes say how to update it.
 
 ## Unreleased
 
+## 0.4.5
+
 - `configure` lets you pick the model and how hard it thinks for every agent again, from the list;
   it no longer picks them for you.
 - The question after the basics is now a choice of "continue" (the suggested settings for the
