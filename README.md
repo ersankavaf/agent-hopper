@@ -29,6 +29,7 @@ if one is missing. The advanced settings (fallbacks, access, limits) keep the su
 unless you choose to set them:
 
 ```bash
+cd path/to/your/project
 agent-hopper configure
 ```
 
